@@ -1,8 +1,8 @@
 package org.mtr.mod.config;
 
 import org.mtr.core.serializer.ReaderBase;
-import org.mtr.core.tool.Utilities;
 import org.mtr.mod.generated.config.ServerSchema;
+import org.mtr.mod.route.RouteAssetServerManager;
 
 public final class Server extends ServerSchema {
 
@@ -29,7 +29,25 @@ public final class Server extends ServerSchema {
 	}
 
 	public int getRouteTextureGenerationThreads() {
-		return Utilities.clamp((int) routeTextureGenerationThreads, 1, 4);
+		if (routeTextureGenerationThreads <= 0) return RouteAssetServerManager.recommendedGenerationThreads();
+		return (int) Math.min(RouteAssetServerManager.MAX_GENERATION_THREADS, Math.max(1, routeTextureGenerationThreads));
+	}
+
+	public boolean isRouteTextureGenerationThreadsAutomatic() {
+		return routeTextureGenerationThreads <= 0;
+	}
+
+	public int getRouteTextureGenerationMaxTickMillis() {
+		if (routeTextureGenerationMaxTickMillis <= 0) return 0;
+		return (int) Math.min(1_000, Math.max(51, routeTextureGenerationMaxTickMillis));
+	}
+
+	public boolean isRouteTextureGenerationMaxTickMillisBelowStageOne() {
+		return routeTextureGenerationMaxTickMillis > 0 && routeTextureGenerationMaxTickMillis < 51;
+	}
+
+	public int getRouteTextureGenerationMaxTickMillisConfigured() {
+		return (int) routeTextureGenerationMaxTickMillis;
 	}
 
 	public int getRouteTextureRetainedRevisions() {

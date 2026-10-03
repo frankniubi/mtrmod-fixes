@@ -182,20 +182,22 @@ public final class MinecraftClientData extends ClientData {
 
 	@Nullable
 	public static Station getInterchangeStation(long stationId) {
-		final Station localStation = instance.stationIdMap.get(stationId);
-		return localStation == null ? interchangeData.stationIdMap.get(stationId) : localStation;
+		// Nearby data is distance-filtered and can omit platforms and connected stations.
+		// Resolve the complete graph first, retaining local data only as a loading fallback.
+		final Station interchangeStation = interchangeData.stationIdMap.get(stationId);
+		return interchangeStation == null ? instance.stationIdMap.get(stationId) : interchangeStation;
 	}
 
 	@Nullable
 	public static Route getInterchangeRoute(long routeId) {
-		final Route localRoute = instance.routeIdMap.get(routeId);
-		return localRoute == null ? interchangeData.routeIdMap.get(routeId) : localRoute;
+		final Route interchangeRoute = interchangeData.routeIdMap.get(routeId);
+		return interchangeRoute == null ? instance.routeIdMap.get(routeId) : interchangeRoute;
 	}
 
 	@Nullable
 	public static Platform getInterchangePlatform(long platformId) {
-		final Platform localPlatform = instance.platformIdMap.get(platformId);
-		return localPlatform == null ? interchangeData.platformIdMap.get(platformId) : localPlatform;
+		final Platform interchangePlatform = interchangeData.platformIdMap.get(platformId);
+		return interchangePlatform == null ? instance.platformIdMap.get(platformId) : interchangePlatform;
 	}
 
 	public static void reset() {

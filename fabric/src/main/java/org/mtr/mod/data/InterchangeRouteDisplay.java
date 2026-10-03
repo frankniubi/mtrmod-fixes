@@ -15,6 +15,7 @@ public final class InterchangeRouteDisplay {
 	public static final String RAILWAY_DISPLAY_NAME = "可換鐵路|Railway Routes Changable";
 	public static final String AIRPORT_CATEGORY_NAME = "機場-Airport";
 	public static final String AIRPORT_DISPLAY_PREFIX = AIRPORT_CATEGORY_NAME + "：";
+	public static final String NEARBY_DISPLAY_PREFIX = "─ ";
 
 	private InterchangeRouteDisplay() {
 	}
@@ -87,28 +88,67 @@ public final class InterchangeRouteDisplay {
 	}
 
 	public static RouteMapDisplay getRouteMapDisplay(ObjectArrayList<StationGroup> stationGroups) {
+		return collectRouteMapDisplay(stationGroups, null);
+	}
+
+	/** Names a connected station instead of presenting its lines as an in-station transfer. */
+	public static RouteMapDisplay getRouteMapDisplay(ObjectArrayList<StationGroup> stationGroups, long owningStationId) {
+		return collectRouteMapDisplay(stationGroups, owningStationId);
+	}
+
+	private static RouteMapDisplay collectRouteMapDisplay(ObjectArrayList<StationGroup> stationGroups, Long owningStationId) {
 		final ObjectArrayList<Entry> entries = new ObjectArrayList<>();
 		final LongAVLTreeSet addedNormalRouteIds = new LongAVLTreeSet();
 		boolean hasRailwayInterchange = false;
 		boolean hasAirportInterchange = false;
-		for (final StationGroup stationGroup : stationGroups) {
-			for (final Entry entry : stationGroup.entries) {
-				switch (entry.category) {
-					case AIRPORT:
-						hasAirportInterchange = true;
-						break;
-					case RAILWAY:
-						hasRailwayInterchange = true;
-						break;
-					default:
-						if (addedNormalRouteIds.add(entry.sourceRouteId)) {
-							entries.add(entry);
-						}
-						break;
+		for (int pass = 0; pass < 2; pass++) {
+			for (final StationGroup stationGroup : stationGroups) {
+				// Prefer a genuine in-station transfer when the same route serves both areas.
+				if (owningStationId == null ? pass != 0 : (pass == 0) != (stationGroup.stationId == owningStationId)) {
+					continue;
+				}
+				for (final Entry entry : stationGroup.entries) {
+					switch (entry.category) {
+						case AIRPORT:
+							hasAirportInterchange = true;
+							break;
+						case RAILWAY:
+							hasRailwayInterchange = true;
+							break;
+						default:
+							if (addedNormalRouteIds.add(entry.sourceRouteId)) {
+								entries.add(owningStationId != null && stationGroup.stationId != owningStationId ?
+										new Entry(entry.category, formatNearbyName(stationGroup.stationName, entry.text), entry.color, entry.sourceRouteId, entry.stationId) : entry);
+							}
+							break;
+					}
 				}
 			}
 		}
 		return new RouteMapDisplay(entries, hasRailwayInterchange, hasAirportInterchange);
+	}
+
+	private static String formatNearbyName(String stationName, String routeName) {
+		final ObjectArrayList<String> labels = new ObjectArrayList<>();
+		for (final boolean cjk : new boolean[]{true, false}) {
+			final String station = languagePart(stationName, cjk);
+			final String route = languagePart(routeName, cjk);
+			if (!station.isEmpty()) {
+				labels.add(NEARBY_DISPLAY_PREFIX + (station.isEmpty() ? stationName.split("\\|\\|", -1)[0].replace('|', ' ') : station) +
+						(cjk ? "－" : " - ") + (route.isEmpty() ? routeName.replace('|', ' ') : route));
+			}
+		}
+		return labels.isEmpty() ? NEARBY_DISPLAY_PREFIX + routeName : String.join("|", labels);
+	}
+
+	private static String languagePart(String name, boolean cjk) {
+		final ObjectArrayList<String> parts = new ObjectArrayList<>();
+		for (final String part : name.split("\\|\\|", -1)[0].split("\\|")) {
+			if (!part.isEmpty() && IGui.isCjk(part) == cjk) {
+				parts.add(part);
+			}
+		}
+		return String.join(" ", parts);
 	}
 
 	public static int normalizeColor(int color) {

@@ -13,6 +13,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -35,6 +36,20 @@ public final class RouteAssetRepository {
 	private final Path diffsPath;
 	private final Path revisionsPath;
 	private final String serverId;
+	/**
+	 * Decoded manifests keyed by revision. Every generation re-derives the previous manifest, and a published
+	 * manifest holds one entry per asset, so decoding it is one of the most expensive steps of a pass. A
+	 * revision is the content hash of its manifest, so a cached entry can never go stale. The bound keeps the
+	 * retained in-memory manifests small on large repositories.
+	 */
+	private final Map<String, RouteAssetManifest> manifestCache = Collections.synchronizedMap(new LinkedHashMap<String, RouteAssetManifest>(4, 0.75F, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, RouteAssetManifest> eldest) {
+			return size() > MAX_CACHED_MANIFESTS;
+		}
+	});
+
+	private static final int MAX_CACHED_MANIFESTS = 2;
 
 	public RouteAssetRepository(Path outputRoot, int rendererVersion, int retainedRevisions) throws IOException {
 		if (rendererVersion < 0 || retainedRevisions < 1) {
@@ -136,15 +151,23 @@ public final class RouteAssetRepository {
 
 	public RouteAssetManifest loadManifest(String revision) throws IOException {
 		final String validRevision = RouteAssetHash.requireValid(revision);
+		final RouteAssetManifest cached = manifestCache.get(validRevision);
+		if (cached != null) return cached;
 		final Path path = snapshotsPath.resolve(validRevision + ".json").normalize();
 		if (!path.startsWith(snapshotsPath) || !Files.isRegularFile(path)) {
 			throw new IOException("Route asset manifest revision is not retained: " + validRevision);
 		}
-		return RouteAssetManifestCodec.decodeManifest(Files.readAllBytes(path));
+		final RouteAssetManifest manifest = RouteAssetManifestCodec.decodeManifest(Files.readAllBytes(path));
+		manifestCache.put(validRevision, manifest);
+		return manifest;
 	}
 
 	public RouteAssetCas getCas() {
 		return cas;
+	}
+
+	public void close() {
+		cas.close();
 	}
 
 	public String getServerId() {

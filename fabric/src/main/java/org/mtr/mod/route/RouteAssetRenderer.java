@@ -1,6 +1,7 @@
 package org.mtr.mod.route;
 
 import org.mtr.mod.generated.lang.TranslationProvider;
+import org.mtr.mod.data.InterchangeRouteDisplay;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -122,6 +123,7 @@ public final class RouteAssetRenderer {
 	private static RouteAssetImage generateRouteMap(Context context) {
 		final RouteAssetCanonicalKeyFactory.RouteMapParameters parameters = Objects.requireNonNull(RouteAssetCanonicalKeyFactory.decodeRouteMap(context.key), "Invalid route map key");
 		if (parameters.purpose == RouteMapPurpose.ROUTE_SIGN &&
+				!hasNearbyLabels(context.snapshot) &&
 				parameters.styleMode != RouteSignStyleMode.NORMAL &&
 				parameters.vertical &&
 				!parameters.flip &&
@@ -134,6 +136,19 @@ public final class RouteAssetRenderer {
 			}
 		}
 		return generateNormalRouteMap(context);
+	}
+
+	private static boolean hasNearbyLabels(RouteAssetRenderSnapshot snapshot) {
+		// Corridor tokens currently render station names/icons, not transfer text.
+		// Keep the existing complete map rather than silently dropping nearby labels.
+		for (final RouteAssetRenderSnapshot.Route route : snapshot.getRoutes()) {
+			for (final RouteAssetRenderSnapshot.Station station : route.getStations()) {
+				if (station.getInterchange().getNames().stream().anyMatch(name -> name.startsWith(InterchangeRouteDisplay.NEARBY_DISPLAY_PREFIX))) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private static RouteAssetImage generateNormalRouteMap(Context context) {
@@ -207,11 +222,20 @@ public final class RouteAssetRenderer {
 			final boolean textBelow = context.snapshot.isVertical() || (station.position.isCommon ? Math.abs(station.stationOffset) % 2 == 0 : y >= yOffset * context.scale);
 			final boolean currentStation = station.stationOffset == 0;
 			final boolean passed = station.stationOffset < 0;
-			if (!station.interchange.getColors().isEmpty() && !currentStation) {
+			final List<Integer> interchangeColors = new ArrayList<>();
+			final List<String> interchangeNames = new ArrayList<>();
+			for (int index = 0; index < station.interchange.getNames().size(); index++) {
+				final String name = station.interchange.getNames().get(index);
+				if (!currentStation || name.startsWith(InterchangeRouteDisplay.NEARBY_DISPLAY_PREFIX)) {
+					interchangeColors.add(station.interchange.getColors().get(index));
+					interchangeNames.add(name);
+				}
+			}
+			if (!interchangeColors.isEmpty()) {
 				final int lineHeight = context.lineSize * 2;
-				final int lineWidth = (int) Math.ceil((float) context.lineSize / station.interchange.getColors().size());
-				for (int index = 0; index < station.interchange.getColors().size(); index++) for (int drawX = 0; drawX < lineWidth; drawX++) for (int drawY = 0; drawY < lineHeight; drawY++) drawPixelSafe(image, x + drawX + lineWidth * index - lineWidth * station.interchange.getColors().size() / 2, y + (textBelow ? -1 : lines * context.lineSpacing) + (textBelow ? -drawY : drawY), passed ? ARGB_LIGHT_GRAY : ARGB_BLACK | station.interchange.getColors().get(index));
-				final RouteAssetTextRasterizer.RasterizedText interchangeText = context.text(RouteAssetText.mergeStations(station.interchange.getNames()), maxStringWidth - (context.snapshot.isVertical() ? lineHeight : 0), (int) ((context.fontSizeBig + context.fontSizeSmall) * RouteAssetTextRasterizer.LINE_HEIGHT_MULTIPLIER / 2), context.fontSizeBig / 2, context.fontSizeSmall / 2, 0, context.snapshot.isVertical() ? Alignment.LEFT : Alignment.CENTER);
+				final int lineWidth = (int) Math.ceil((float) context.lineSize / interchangeColors.size());
+				for (int index = 0; index < interchangeColors.size(); index++) for (int drawX = 0; drawX < lineWidth; drawX++) for (int drawY = 0; drawY < lineHeight; drawY++) drawPixelSafe(image, x + drawX + lineWidth * index - lineWidth * interchangeColors.size() / 2, y + (textBelow ? -1 : lines * context.lineSpacing) + (textBelow ? -drawY : drawY), passed ? ARGB_LIGHT_GRAY : ARGB_BLACK | interchangeColors.get(index));
+				final RouteAssetTextRasterizer.RasterizedText interchangeText = context.text(RouteAssetText.mergeStations(interchangeNames), maxStringWidth - (context.snapshot.isVertical() ? lineHeight : 0), (int) ((context.fontSizeBig + context.fontSizeSmall) * RouteAssetTextRasterizer.LINE_HEIGHT_MULTIPLIER / 2), context.fontSizeBig / 2, context.fontSizeSmall / 2, 0, context.snapshot.isVertical() ? Alignment.LEFT : Alignment.CENTER);
 				drawString(image, interchangeText, x, y + (textBelow ? -1 - lineHeight : lines * context.lineSpacing + lineHeight), Alignment.CENTER, textBelow ? VerticalAlignment.BOTTOM : VerticalAlignment.TOP, 0, passed ? ARGB_LIGHT_GRAY : ARGB_BLACK, context.snapshot.isVertical());
 			}
 			drawStation(context, image, x, y, heightScale, lines, passed);

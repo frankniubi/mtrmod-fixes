@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -53,8 +55,10 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	private final int generationThreads;
 	private final String resourceFingerprint;
 	private final RouteAssetMetrics metrics;
+	private final TickLagGate tickLagGate;
 	private final ExecutorService coordinator;
-	private final ExecutorService workers;
+	private final ThreadPoolExecutor workers;
+	private final int workerQueueCapacity;
 	private final Object stateLock = new Object();
 	private final Set<String> generatedLanguages = new HashSet<>();
 	private final Set<RouteAssetKey> observedKeys = new TreeSet<>();
@@ -72,40 +76,102 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	private volatile MinecraftServer activeServer;
 	private volatile boolean closed;
 	private boolean coordinatorScheduled;
+	private boolean periodicRefreshDeferred;
 	private long desiredGeneration;
+	private volatile long lastPublishedMirrorEpoch = Long.MIN_VALUE;
+	private long generationSequence;
 	private GenerationRequest pending;
 	private List<ConfiguredSignAssetIndex.Entry> configuredSignEntries = Collections.emptyList();
 	private long nextPeriodicRefreshMillis;
+	/**
+	 * Rendered results that are already in the content addressed store but are not yet reachable from a
+	 * published manifest. A generation that gets superseded before it publishes would otherwise discard
+	 * every asset it rendered, forcing the next generation to render all of them again. Confined to the
+	 * single coordinator thread.
+	 */
+	private final Map<RouteAssetKey, RouteAssetManifest.Entry> renderedIndex = new HashMap<>();
 
 	private static final AtomicInteger THREAD_COUNTER = new AtomicInteger();
 	private static final int MAX_TRACKED_PACKET_FALLBACK_TRANSFERS = 1024;
 	private static final int MAX_CONFIGURED_ASSET_DIAGNOSTICS = 64;
 	private static final Set<String> FIXED_ASSET_LANGUAGES = Set.of("NORMAL", "CJK", "LATIN");
 	private static final long PERIODIC_REFRESH_MILLIS = 60_000;
+	private static final int FULL_CAS_VERIFY_INTERVAL = 10;
+	private static final int WORKER_QUEUE_MULTIPLIER = 4;
+	/**
+	 * Upper bound for {@code routeTextureGenerationThreads}. A pass renders every configured asset and the
+	 * work is independent per asset, so the wall clock time an operator waits before new route textures are
+	 * published scales almost linearly with this bound. The previous bound of 4 capped that on machines that
+	 * are otherwise idle while the pass runs.
+	 */
+	public static final int MAX_GENERATION_THREADS = 8;
+	/**
+	 * The route renderer is CPU-bound (text rasterization plus PNG encoding), but
+	 * the Minecraft tick thread must keep headroom. Zero in the server config
+	 * selects the physical-core-aware automatic value; an explicit 1..8 remains
+	 * an operator override.
+	 */
+	public static int recommendedGenerationThreads() {
+		final CpuTopology topology = CpuTopology.detect();
+		return recommendedGenerationThreads(topology.getLogicalProcessors(), topology.getPhysicalCores());
+	}
+
+	public static int recommendedGenerationThreads(int logicalProcessors, int physicalCores) {
+		return Math.min(MAX_GENERATION_THREADS, CpuTopology.recommendedGenerationThreads(logicalProcessors, physicalCores));
+	}
 	private static final SerializedDataBase EMPTY_REQUEST = new SerializedDataBase() {
 		@Override public void updateData(ReaderBase readerBase) { }
 		@Override public void serializeData(WriterBase writerBase) { }
 	};
 
 	public RouteAssetServerManager(Path outputRoot, int generationThreads, int retainedRevisions) throws IOException {
-		this(new RouteAssetRepository(outputRoot, RouteAssetProtocol.RENDERER_VERSION, retainedRevisions), new RouteAssetDataMirror(), new RouteAssetDependencyCatalog(), defaultRenderer(), generationThreads, defaultResourceFingerprint(), new RouteAssetMetrics());
+		this(outputRoot, generationThreads, retainedRevisions, 0);
+	}
+
+	public RouteAssetServerManager(Path outputRoot, int generationThreads, int retainedRevisions, int maxTickMillis) throws IOException {
+		this(new RouteAssetRepository(outputRoot, RouteAssetProtocol.RENDERER_VERSION, retainedRevisions), new RouteAssetDataMirror(), new RouteAssetDependencyCatalog(), defaultRenderer(), generationThreads, defaultResourceFingerprint(), new RouteAssetMetrics(), null, maxTickMillis);
 	}
 
 	public RouteAssetServerManager(RouteAssetRepository repository, RouteAssetDataMirror mirror, RouteAssetDependencyCatalog catalog, RenderFunction renderer, int generationThreads, String resourceFingerprint, RouteAssetMetrics metrics) {
-		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, null);
+		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, null, 0);
 	}
 
 	public RouteAssetServerManager(RouteAssetRepository repository, RouteAssetDataMirror mirror, RouteAssetDependencyCatalog catalog, RenderFunction renderer, int generationThreads, String resourceFingerprint, RouteAssetMetrics metrics, RefreshNotificationSender refreshNotificationSender) {
+		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, refreshNotificationSender, 0);
+	}
+
+	public RouteAssetServerManager(RouteAssetRepository repository, RouteAssetDataMirror mirror, RouteAssetDependencyCatalog catalog, RenderFunction renderer, int generationThreads, String resourceFingerprint, RouteAssetMetrics metrics, RefreshNotificationSender refreshNotificationSender, int maxTickMillis) {
 		this.repository = Objects.requireNonNull(repository, "repository");
 		this.mirror = Objects.requireNonNull(mirror, "mirror");
 		this.catalog = Objects.requireNonNull(catalog, "catalog");
 		this.renderer = Objects.requireNonNull(renderer, "renderer");
-		this.generationThreads = Math.max(1, Math.min(4, generationThreads));
+		this.generationThreads = Math.max(1, Math.min(MAX_GENERATION_THREADS, generationThreads));
 		this.resourceFingerprint = RouteAssetHash.requireValid(resourceFingerprint);
 		this.metrics = Objects.requireNonNull(metrics, "metrics");
+		this.tickLagGate = new TickLagGate(maxTickMillis);
 		this.refreshNotificationSender = refreshNotificationSender == null ? this::sendRefreshNotification : refreshNotificationSender;
 		coordinator = Executors.newSingleThreadExecutor(threadFactory("mtr-route-assets-coordinator-"));
-		workers = Executors.newFixedThreadPool(this.generationThreads, threadFactory("mtr-route-assets-worker-"));
+		/*
+		 * A cold pass can contain many independent assets.  Keep the queue
+		 * bounded so a large world cannot turn a refresh into an unbounded
+		 * allocation burst.  CallerRunsPolicy is deliberate: if the queue is
+		 * full, the coordinator performs one render rather than dropping a
+		 * Future or silently losing a published asset.  The coordinator is
+		 * already off the Minecraft tick thread, and the next-wins coalescing
+		 * still provides stale-generation cancellation.
+		 */
+		final int queueCapacity = Math.max(32, this.generationThreads * WORKER_QUEUE_MULTIPLIER);
+		workerQueueCapacity = queueCapacity;
+		final ThreadPoolExecutor workerPool = new ThreadPoolExecutor(this.generationThreads, this.generationThreads, 0L, TimeUnit.MILLISECONDS,
+				new ArrayBlockingQueue<>(queueCapacity), threadFactory("mtr-route-assets-worker-"), new ThreadPoolExecutor.CallerRunsPolicy() {
+					@Override
+					public void rejectedExecution(Runnable runnable, ThreadPoolExecutor executor) {
+						metrics.callerRuns();
+						super.rejectedExecution(runnable, executor);
+					}
+				});
+		workerPool.prestartAllCoreThreads();
+		workers = workerPool;
 		generatedLanguages.add("NORMAL");
 		try {
 			dependencyFingerprints.putAll(repository.loadDependencyFingerprints());
@@ -120,18 +186,53 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	}
 
 	public void start(MinecraftServer server) {
+		start(server, "unknown");
+	}
+
+	public void start(MinecraftServer server, String threadSource) {
 		activeServer = Objects.requireNonNull(server, "server");
 		nextPeriodicRefreshMillis = saturatingAdd(System.currentTimeMillis(), PERIODIC_REFRESH_MILLIS);
+		final CpuTopology topology = CpuTopology.detect();
+		final String source = "auto".equals(threadSource) ? "auto" : "explicit";
+		final int automaticThreads = recommendedGenerationThreads(topology.getLogicalProcessors(), topology.getPhysicalCores());
+		Init.LOGGER.info("route_texture side=server event=start logical={} physical={} auto={} effective={} source={} max_tick_millis={} gate=interval",
+				topology.getLogicalProcessors(), topology.getPhysicalCores(),
+				automaticThreads,
+				generationThreads, source, tickLagGate.getThresholdMillis());
+		if ("explicit".equals(source) && generationThreads > automaticThreads) {
+			Init.LOGGER.warn("route_texture side=server event=explicit_threads_exceed_recommendation logical={} physical={} auto={} effective={} cause=explicit threads exceed physical-core recommendation",
+					topology.getLogicalProcessors(), topology.getPhysicalCores(), automaticThreads, generationThreads);
+		}
 		requestRefresh(server, "startup");
 	}
 
 	public void tick() {
+		tickLagGate.onTick();
 		final MinecraftServer server = activeServer;
 		if (server == null) return;
 		final long now = System.currentTimeMillis();
-		if (now >= nextPeriodicRefreshMillis) {
-			nextPeriodicRefreshMillis = saturatingAdd(now, PERIODIC_REFRESH_MILLIS);
-			requestRefresh(server, "periodic-core-poll");
+		if (now < nextPeriodicRefreshMillis) return;
+		if (isCoordinatorBusy()) {
+			// A periodic poll must never supersede an in-flight generation. Superseding one only makes the
+			// coordinator restart its render pass, and a pass that is restarted before it publishes leaves
+			// the repository without a HEAD revision, so the following poll renders every asset again. That
+			// livelocks a busy coordinator forever and burns a core on a server that would otherwise be idle.
+			// Deferring the poll lets the running pass publish; later passes reuse the published manifest.
+			if (!periodicRefreshDeferred) {
+				periodicRefreshDeferred = true;
+				metrics.periodicDeferred();
+				Init.LOGGER.info("route_texture side=server event=periodic_refresh_deferred cause=generation_in_flight");
+			}
+			return;
+		}
+		periodicRefreshDeferred = false;
+		nextPeriodicRefreshMillis = saturatingAdd(now, PERIODIC_REFRESH_MILLIS);
+		requestRefresh(server, "periodic-core-poll");
+	}
+
+	private boolean isCoordinatorBusy() {
+		synchronized (stateLock) {
+			return coordinatorScheduled || pending != null;
 		}
 	}
 
@@ -160,6 +261,11 @@ public final class RouteAssetServerManager implements AutoCloseable {
 				final FullRefreshContext context;
 				synchronized (stateLock) {
 					context = fullRefreshContexts.remove(generation);
+				}
+				if (context != null && "periodic-core-poll".equals(context.cause) && snapshot.getMutationEpoch() == lastPublishedMirrorEpoch) {
+					metrics.periodicSkipped();
+					Init.LOGGER.debug("route_texture side=server event=periodic_refresh_skipped cause=mirror_unchanged epoch={}", snapshot.getMutationEpoch());
+					return;
 				}
 				submitSnapshot(snapshot, context == null ? Collections.emptyList() : context.configuredSignEntries, context == null ? "refresh" : context.cause);
 			});
@@ -234,6 +340,8 @@ public final class RouteAssetServerManager implements AutoCloseable {
 		synchronized (stateLock) {
 			if (closed) return -1;
 			final long generation = ++desiredGeneration;
+			metrics.requested();
+			if (pending != null) metrics.coalesced();
 			configuredSignEntries = checkedConfiguredSigns;
 			pending = new GenerationRequest(generation, snapshot, checkedConfiguredSigns, Collections.singletonList(boundedCause(cause)));
 			metrics.queued();
@@ -352,7 +460,37 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	public RouteAssetRepository getRepository() { return repository; }
 	public RouteAssetMetrics getMetrics() { return metrics; }
 	public int getGenerationThreads() { return generationThreads; }
+	public int getQueueDepth() { return workers.getQueue().size(); }
+	public int getQueueCapacity() { return workerQueueCapacity; }
+	public boolean isCoordinatorBusySnapshot() { return isCoordinatorBusy(); }
+	public TickLagGate getTickLagGate() { return tickLagGate; }
 	public String getResourceFingerprint() { return resourceFingerprint; }
+	public String formatStats() {
+		final CpuTopology topology = CpuTopology.detect();
+		final RouteAssetMetrics.Summary summary = metrics.getLastSummary();
+		final RouteAssetCas cas = repository.getCas();
+		final RouteAssetTextRasterizer.AwtRasterizer.CacheStats rasterStatsSnapshot = RouteAssetTextRasterizer.AwtRasterizer.snapshotStats();
+		final String revision = summary.getRevision().isEmpty() ? "-" : summary.getRevision().substring(0, Math.min(12, summary.getRevision().length()));
+		final String rasterStats = rasterStatsSnapshot.getLiveInstances() == 0
+				? "unavailable"
+				: String.format(
+						"instances=%d entries=%d pixels=%d (per_instance_max=16777216) hit=%d miss=%d eviction=%d",
+						rasterStatsSnapshot.getLiveInstances(),
+						rasterStatsSnapshot.getEntries(),
+						rasterStatsSnapshot.getPixels(),
+						rasterStatsSnapshot.getHits(),
+						rasterStatsSnapshot.getMisses(),
+						rasterStatsSnapshot.getEvictions()
+				);
+		return String.join("\n",
+				String.format("[route-assets] threads effective=%d (logical=%d physical=%d auto=%d)", generationThreads, topology.getLogicalProcessors(), topology.getPhysicalCores(), recommendedGenerationThreads(topology.getLogicalProcessors(), topology.getPhysicalCores())),
+				String.format("[route-assets] gate max_tick_millis=%d tick_ewma=%.1fms waits=%d forced=%d", tickLagGate.getThresholdMillis(), tickLagGate.getTickIntervalEwmaNanos() / 1_000_000D, tickLagGate.getWaitCount(), tickLagGate.getForcedCount()),
+				String.format("[route-assets] generation state=%s last=rev:%s took=%dms rendered=%d reused=%d failed=%d", isCoordinatorBusy() ? "busy" : "idle", revision, summary.getDurationMillis(), metrics.getRenderedObjects(), metrics.getReusedObjects(), metrics.getFailedGenerations()),
+				String.format("[route-assets] queue depth=%d/%d caller_runs=%d periodic_deferred=%d periodic_skipped=%d", getQueueDepth(), getQueueCapacity(), metrics.getCallerRuns(), metrics.getPeriodicDeferred(), metrics.getPeriodicSkipped()),
+				String.format("[route-assets] cas verify mem=%d persisted=%d full=%d index_entries=%d", cas.getMemoryHits(), cas.getPersistedHits(), cas.getFullVerifications(), cas.persistedVerifiedSize()),
+				"[route-assets] raster cache " + rasterStats
+		);
+	}
 	public List<String> getConfiguredAssetDiagnostics() {
 		synchronized (stateLock) {
 			return List.copyOf(configuredAssetDiagnostics);
@@ -379,6 +517,8 @@ public final class RouteAssetServerManager implements AutoCloseable {
 			workers.awaitTermination(5, TimeUnit.SECONDS);
 		} catch (InterruptedException exception) {
 			Thread.currentThread().interrupt();
+		} finally {
+			repository.close();
 		}
 	}
 
@@ -423,8 +563,16 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	}
 
 	private void generate(GenerationRequest request) {
-		final long started = System.currentTimeMillis();
+		final long startedNanos = System.nanoTime();
+		final boolean fullCasVerification = ++generationSequence % FULL_CAS_VERIFY_INTERVAL == 0;
+		long enumerateMillis = 0;
+		long fingerprintMillis = 0;
+		long reuseMillis = 0;
+		long casReuseMillis = 0;
+		long renderMillis = 0;
+		long publishMillis = 0;
 		try {
+			final long enumerateStarted = System.nanoTime();
 			final TreeMap<RouteAssetKey, RouteAssetDependencyCatalog.Entry> entries = new TreeMap<>();
 			final Set<String> languages;
 			synchronized (stateLock) {
@@ -464,33 +612,68 @@ public final class RouteAssetServerManager implements AutoCloseable {
 					catalog.resolveObserved(key, request.snapshot, resourceFingerprint).ifPresent(entry -> entries.put(key, entry));
 				}
 			}
+			enumerateMillis = elapsedMillis(enumerateStarted);
 
 			final RouteAssetRepository.RouteAssetHead head = repository.loadHead();
 			final RouteAssetManifest previous = head.getRevision().isEmpty() ? RouteAssetManifest.builder().build() : repository.loadManifest(head.getRevision());
+			renderedIndex.keySet().retainAll(entries.keySet());
 			final TreeMap<RouteAssetKey, RouteAssetManifest.Entry> nextEntries = new TreeMap<>();
 			final TreeMap<RouteAssetKey, String> nextDependencies = new TreeMap<>();
 			final List<RenderJob> renderJobs = new ArrayList<>();
 			long reused = 0;
+			long fingerprintNanos = 0;
+			long casReuseNanos = 0;
+			final long reuseStarted = System.nanoTime();
 			for (final RouteAssetDependencyCatalog.Entry entry : entries.values()) {
-				final RouteAssetManifest.Entry oldEntry = previous.getEntries().get(entry.getKey());
+				// Fall back to an asset this process already rendered but never published, so a superseded
+				// generation does not discard work whose PNG is already in the content addressed store.
+				final RouteAssetManifest.Entry published = previous.getEntries().get(entry.getKey());
+				final RouteAssetManifest.Entry oldEntry = published == null ? renderedIndex.get(entry.getKey()) : published;
+				final long fingerprintStarted = System.nanoTime();
 				final String knownDependency = dependencyFingerprints.getOrDefault(entry.getKey(), oldEntry == null ? "" : oldEntry.getDependencyFingerprint());
 				nextDependencies.put(entry.getKey(), entry.getDependencyFingerprint());
-				if (oldEntry != null && knownDependency.equals(entry.getDependencyFingerprint()) && repository.getCas().find(oldEntry.getHash(), RouteAssetCas.MediaType.PNG).isPresent()) {
+				fingerprintNanos += System.nanoTime() - fingerprintStarted;
+				final boolean fingerprintMatches = oldEntry != null && knownDependency.equals(entry.getDependencyFingerprint());
+				final boolean casReusable;
+				if (fingerprintMatches) {
+					if (fullCasVerification) {
+						final long casStarted = System.nanoTime();
+						casReusable = repository.getCas().find(oldEntry.getHash(), RouteAssetCas.MediaType.PNG).isPresent();
+						casReuseNanos += System.nanoTime() - casStarted;
+					} else {
+						// A published content-addressed entry is trusted between
+						// periodic verification passes. This removes one index/
+						// stat lookup per unchanged asset on ordinary refreshes.
+						casReusable = true;
+					}
+				} else {
+					casReusable = false;
+				}
+				if (casReusable) {
 					nextEntries.put(entry.getKey(), oldEntry);
 					reused++;
 					metrics.reused();
 				} else {
 					final Future<RenderedEntry> future = workers.submit(() -> {
 						if (isStale(request.generation)) throw new CancellationException("Stale route asset generation");
+						if (!tickLagGate.awaitHealthy(() -> isStale(request.generation))) {
+							throw new CancellationException("Route asset generation paused by tick-lag gate");
+						}
 						return render(entry);
 					});
 					renderJobs.add(new RenderJob(entry, future, configuredAssetKeys.contains(entry.getKey())));
 				}
 			}
+			reuseMillis = elapsedMillis(reuseStarted);
+			fingerprintMillis = nanosToMillis(fingerprintNanos);
+			casReuseMillis = nanosToMillis(casReuseNanos);
 			long bytes = 0;
+			final long renderStarted = System.nanoTime();
 			for (final RenderJob job : renderJobs) {
 				if (isStale(request.generation)) {
 					renderJobs.forEach(pendingJob -> pendingJob.future.cancel(true));
+					harvestRendered(renderJobs);
+					Init.LOGGER.info("route_texture side=server event=generation_superseded generation={}", request.generation);
 					metrics.cancelled();
 					return;
 				}
@@ -500,6 +683,8 @@ public final class RouteAssetServerManager implements AutoCloseable {
 				} catch (ExecutionException exception) {
 					if (exception.getCause() instanceof CancellationException) {
 						renderJobs.forEach(pendingJob -> pendingJob.future.cancel(true));
+						harvestRendered(renderJobs);
+						Init.LOGGER.info("route_texture side=server event=generation_superseded generation={}", request.generation);
 						metrics.cancelled();
 						return;
 					}
@@ -519,13 +704,13 @@ public final class RouteAssetServerManager implements AutoCloseable {
 				}
 				bytes += rendered.bytes;
 				final RouteAssetManifest.Entry oldEntry = previous.getEntries().get(rendered.key);
-				if (oldEntry != null && oldEntry.getHash().equals(rendered.hash)) {
-					nextEntries.put(rendered.key, oldEntry);
-				} else {
-					nextEntries.put(rendered.key, new RouteAssetManifest.Entry(rendered.hash, rendered.dependencyFingerprint));
-				}
+				final RouteAssetManifest.Entry renderedEntry = oldEntry != null && oldEntry.getHash().equals(rendered.hash) ? oldEntry : new RouteAssetManifest.Entry(rendered.hash, rendered.dependencyFingerprint);
+				nextEntries.put(rendered.key, renderedEntry);
+				renderedIndex.put(rendered.key, renderedEntry);
 			}
+			renderMillis = elapsedMillis(renderStarted);
 			if (isStale(request.generation)) {
+				Init.LOGGER.info("route_texture side=server event=generation_superseded generation={}", request.generation);
 				metrics.cancelled();
 				return;
 			}
@@ -536,12 +721,22 @@ public final class RouteAssetServerManager implements AutoCloseable {
 				synchronized (stateLock) {
 					dependencyFingerprints.clear();
 					dependencyFingerprints.putAll(nextDependencies);
+					lastPublishedMirrorEpoch = request.snapshot.getMutationEpoch();
 				}
 				persistDependencyFingerprints(nextDependencies);
+				final RouteAssetMetrics.Summary summary = new RouteAssetMetrics.Summary(
+						next.getRevision(), 0, 0, 0, 0, elapsedMillis(startedNanos), bytes, reused, originPort,
+						enumerateMillis, fingerprintMillis, reuseMillis, casReuseMillis, renderMillis, 0, true
+				);
+				metrics.summary(summary);
+				metrics.completed(summary.getDurationMillis());
+				logGenerationSummary(summary, bytes, fullCasVerification);
 				return;
 			}
 			final RouteAssetManifestDiff diff = RouteAssetManifestDiff.between(previous.getRevision(), previous, next);
+			final long publishStarted = System.nanoTime();
 			repository.publish(next, request.causes);
+			publishMillis = elapsedMillis(publishStarted);
 			if (isStale(request.generation)) {
 				// A newer request can arrive after HEAD switches; it will immediately supersede this complete transaction.
 			}
@@ -550,13 +745,19 @@ public final class RouteAssetServerManager implements AutoCloseable {
 				dependencyFingerprints.putAll(nextDependencies);
 				publishedLanguages.clear();
 				publishedLanguages.addAll(languages);
+				lastPublishedMirrorEpoch = request.snapshot.getMutationEpoch();
 			}
 			persistDependencyFingerprints(nextDependencies);
 			notifyPublishedRevision(next.getRevision());
 			final int[] counts = count(diff);
-			final RouteAssetMetrics.Summary summary = new RouteAssetMetrics.Summary(next.getRevision(), counts[0], counts[1], counts[2], counts[3], System.currentTimeMillis() - started, bytes, reused, originPort);
+			final RouteAssetMetrics.Summary summary = new RouteAssetMetrics.Summary(
+					next.getRevision(), counts[0], counts[1], counts[2], counts[3], elapsedMillis(startedNanos), bytes, reused, originPort,
+					enumerateMillis, fingerprintMillis, reuseMillis, casReuseMillis, renderMillis, publishMillis, false
+			);
 			metrics.summary(summary);
+			metrics.completed(summary.getDurationMillis());
 			Init.LOGGER.info("route_texture side=server event=revision revision={} add={} modify={} delete={} move={} duration_ms={} queue={} cancelled={} failed={} bytes={} reused={} cas_bytes={} origin_port={}", next.getRevision(), counts[0], counts[1], counts[2], counts[3], summary.getDurationMillis(), pendingCount(), metrics.getCancelledGenerations(), metrics.getFailedGenerations(), bytes, reused, 0, originPort);
+			logGenerationSummary(summary, bytes, fullCasVerification);
 		} catch (CancellationException exception) {
 			metrics.cancelled();
 		} catch (InterruptedException exception) {
@@ -565,6 +766,26 @@ public final class RouteAssetServerManager implements AutoCloseable {
 		} catch (ExecutionException | IOException | RuntimeException exception) {
 			metrics.failed();
 			Init.LOGGER.warn("route_texture side=server event=generation_failed generation={} cause={}", request.generation, exception.toString());
+		}
+	}
+
+	/**
+	 * Retains render results that already finished when a generation is superseded. Results whose future was
+	 * cancelled are dropped because their PNG may not be in the content addressed store, and the next
+	 * generation renders those again.
+	 */
+	private void harvestRendered(List<RenderJob> jobs) {
+		for (final RenderJob job : jobs) {
+			if (!job.future.isDone() || job.future.isCancelled()) continue;
+			try {
+				final RenderedEntry rendered = job.future.get();
+				renderedIndex.put(rendered.key, new RouteAssetManifest.Entry(rendered.hash, rendered.dependencyFingerprint));
+			} catch (InterruptedException exception) {
+				Thread.currentThread().interrupt();
+				return;
+			} catch (ExecutionException | CancellationException ignored) {
+				// A failed render carries nothing over; the next generation renders it again.
+			}
 		}
 	}
 
@@ -847,6 +1068,24 @@ public final class RouteAssetServerManager implements AutoCloseable {
 		private boolean matches(PacketRouteAssetChunkRequest.RequestPayload request, int length) {
 			return objectType == request.getObjectType() && hash.equals(request.getExpectedHash()) && this.length == length && expectedLength == request.getExpectedLength();
 		}
+	}
+
+	private void logGenerationSummary(RouteAssetMetrics.Summary summary, long bytes, boolean fullCasVerification) {
+		Init.LOGGER.info(
+				"route_texture side=server event=generation_summary revision={} duration_ms={} enumerate_ms={} fingerprint_ms={} reuse_ms={} cas_reuse_ms={} full_cas_verify={} render_ms={} publish_ms={} skipped_unchanged={} rendered={} reused={} bytes={} queue_depth={} tick_gate_wait={} tick_gate_forced={}",
+				summary.getRevision(), summary.getDurationMillis(), summary.getEnumerateMillis(), summary.getFingerprintMillis(), summary.getReuseMillis(),
+				summary.getCasReuseMillis(), fullCasVerification, summary.getRenderMillis(), summary.getPublishMillis(), summary.isSkippedUnchanged(),
+				metrics.getRenderedObjects(), summary.getReused(), bytes, getQueueDepth(),
+				tickLagGate.getWaitCount(), tickLagGate.getForcedCount()
+		);
+	}
+
+	private static long elapsedMillis(long startedNanos) {
+		return Math.max(0, (System.nanoTime() - startedNanos) / 1_000_000L);
+	}
+
+	private static long nanosToMillis(long nanos) {
+		return Math.max(0, nanos / 1_000_000L);
 	}
 
 	private static boolean elapsedAtLeast(long now, long started, long duration) {

@@ -42,6 +42,14 @@ public final class DefaultRailMeshCache implements IGui {
 	private static final int MAX_PROACTIVE_OUTSTANDING = 2;
 	private static final int MAX_PAGE_UPLOADS_PER_FRAME = 8;
 	private static final long UPLOAD_BUDGET_NANOS = 2_000_000;
+	/**
+	 * Proactive preparation is deliberately throttled.  The visible path still
+	 * prepares a rail immediately when it is first seen, while the nearby-rail
+	 * scan is only useful a few times per second and otherwise becomes an
+	 * avoidable O(all rails) render-thread cost.
+	 */
+	static final long PREWARM_INTERVAL_NANOS = 1_000_000_000L;
+	static final double PREWARM_RESCAN_DISTANCE = 16;
 	private static final long MAX_CACHE_BYTES = 128L * 1024 * 1024;
 	private static final long ESTIMATED_BYTES_PER_SEGMENT = 352;
 	private static final float RAIL_Y_OFFSET = 0.065625F;
@@ -72,6 +80,9 @@ public final class DefaultRailMeshCache implements IGui {
 	private static int preparesThisFrame;
 	private static int pageUploadsThisFrame;
 	private static long uploadDeadlineNanos;
+	private static long nextPrewarmNanos;
+	private static double prewarmCameraX = Double.NaN;
+	private static double prewarmCameraZ = Double.NaN;
 	private static boolean shadowPass;
 	private static double cameraX;
 	private static double cameraY;
@@ -112,7 +123,15 @@ public final class DefaultRailMeshCache implements IGui {
 		cameraX = cameraPosition.getXMapped();
 		cameraY = cameraPosition.getYMapped();
 		cameraZ = cameraPosition.getZMapped();
-		renderDistance = MinecraftClientHelper.getRenderDistance() * 16D;
+		final double newRenderDistance = MinecraftClientHelper.getRenderDistance() * 16D;
+		if (renderDistanceChanged(renderDistance, newRenderDistance)) {
+			// A render-distance change changes the candidate set. Do not retain
+			// the old exhausted-scan cooldown or camera anchor.
+			nextPrewarmNanos = 0;
+			prewarmCameraX = Double.NaN;
+			prewarmCameraZ = Double.NaN;
+		}
+		renderDistance = newRenderDistance;
 		final float yaw = (float) Math.toRadians(camera.getYaw());
 		final float pitch = (float) Math.toRadians(camera.getPitch());
 		yawCos = MathHelper.cos(yaw);
@@ -220,7 +239,15 @@ public final class DefaultRailMeshCache implements IGui {
 		if (shadowPass || currentWorld == null || !currentWorld.equals(clientWorld)) {
 			return;
 		}
-		prewarmNearbyRails();
+		final long nowNanos = System.nanoTime();
+		final double cameraMovedX = Double.isNaN(prewarmCameraX) ? Double.POSITIVE_INFINITY : cameraX - prewarmCameraX;
+		final double cameraMovedZ = Double.isNaN(prewarmCameraZ) ? Double.POSITIVE_INFINITY : cameraZ - prewarmCameraZ;
+		if (shouldPrewarm(nowNanos, nextPrewarmNanos, cameraMovedX, cameraMovedZ)) {
+			final PrewarmScan scan = prewarmNearbyRails();
+			prewarmCameraX = cameraX;
+			prewarmCameraZ = cameraZ;
+			nextPrewarmNanos = nextPrewarmNanos(nowNanos, scan);
+		}
 		if (pageUploadsThisFrame >= MAX_PAGE_UPLOADS_PER_FRAME || (pageUploadsThisFrame > 0 && System.nanoTime() >= uploadDeadlineNanos)) {
 			return;
 		}
@@ -287,7 +314,35 @@ public final class DefaultRailMeshCache implements IGui {
 		DEFERRED_REMOVALS.clear();
 		VISIBLE_PAGES.clear();
 		estimatedCacheBytes = 0;
+		nextPrewarmNanos = 0;
+		prewarmCameraX = Double.NaN;
+		prewarmCameraZ = Double.NaN;
 		currentWorld = null;
+	}
+
+	enum PrewarmScan {
+		EXHAUSTED,
+		CAPPED
+	}
+
+	static boolean shouldPrewarm(long nowNanos, long nextPrewarmNanos, double cameraMovedX, double cameraMovedZ) {
+		return deadlineReached(nowNanos, nextPrewarmNanos)
+				|| Math.abs(cameraMovedX) >= PREWARM_RESCAN_DISTANCE
+				|| Math.abs(cameraMovedZ) >= PREWARM_RESCAN_DISTANCE;
+	}
+
+	static long nextPrewarmNanos(long nowNanos, PrewarmScan scan) {
+		return scan == PrewarmScan.EXHAUSTED ? nowNanos + PREWARM_INTERVAL_NANOS : nowNanos;
+	}
+
+	static boolean renderDistanceChanged(double previous, double current) {
+		return Double.compare(previous, current) != 0;
+	}
+
+	static boolean deadlineReached(long nowNanos, long deadlineNanos) {
+		// nanoTime is only compared over intervals far below 2^63 ns; subtracting
+		// rather than ordering absolute values remains correct across wraparound.
+		return nowNanos - deadlineNanos >= 0;
 	}
 
 	static int pageIndexForSegment(int segmentIndex) {
@@ -453,9 +508,9 @@ public final class DefaultRailMeshCache implements IGui {
 		}
 	}
 
-	private static void prewarmNearbyRails() {
+	private static PrewarmScan prewarmNearbyRails() {
 		if (!OptimizedRenderer.hasOptimizedRendering() || estimatedCacheBytes >= MAX_CACHE_BYTES) {
-			return;
+			return PrewarmScan.EXHAUSTED;
 		}
 		int proactiveOutstanding = 0;
 		for (final PreparingEntry entry : PREPARING.values()) {
@@ -465,7 +520,7 @@ public final class DefaultRailMeshCache implements IGui {
 		}
 		for (final MinecraftClientData.RailWrapper wrapper : MinecraftClientData.getInstance().railWrapperList.values()) {
 			if (preparesThisFrame >= MAX_PREPARES_PER_FRAME || PREPARING.size() >= MAX_OUTSTANDING_PREPARES || proactiveOutstanding >= MAX_PROACTIVE_OUTSTANDING) {
-				return;
+				return PrewarmScan.CAPPED;
 			}
 			final Rail rail = wrapper.getRail();
 			final String id = rail.getHexId();
@@ -485,6 +540,7 @@ public final class DefaultRailMeshCache implements IGui {
 			final long fingerprint = getGeometryFingerprint(rail);
 			PREPARING.put(id, new PreparingEntry(rail, fingerprint, PREPARE_EXECUTOR.submit(() -> prepare(rail, 1)), true));
 		}
+		return PrewarmScan.EXHAUSTED;
 	}
 
 	private static void cancelProactivePreparingEntries() {

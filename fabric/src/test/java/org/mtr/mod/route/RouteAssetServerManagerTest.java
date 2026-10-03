@@ -60,6 +60,8 @@ public final class RouteAssetServerManagerTest {
 			Assertions.assertEquals(firstRevision, unchangedHead.getRevision());
 			Assertions.assertEquals(firstHead.getDiffDocumentHash(), unchangedHead.getDiffDocumentHash());
 			Assertions.assertEquals(firstDiffCount, diffCount(manager));
+			Assertions.assertTrue(manager.getMetrics().getLastSummary().isSkippedUnchanged());
+			Assertions.assertEquals(0, manager.getMetrics().getLastSummary().getPublishMillis());
 
 			constantPixels.set(true);
 			manager.submitSnapshot(snapshot("B"), "first-constant");
@@ -87,6 +89,18 @@ public final class RouteAssetServerManagerTest {
 			Assertions.assertNotEquals(RouteAssetNegotiation.Mode.FALLBACK, manager.negotiate(current).getMode());
 			Assertions.assertEquals(RouteAssetNegotiation.Mode.FALLBACK, manager.negotiate(old).getMode());
 			Assertions.assertEquals(RouteAssetNegotiation.Mode.FALLBACK, manager.negotiate(oldProtocol).getMode());
+		}
+	}
+
+	@Test
+	public void statsSnapshotContainsBoundedOperationalSections() throws Exception {
+		try (final RouteAssetServerManager manager = manager(1, (key, snapshot) -> image(1))) {
+			final String stats = manager.formatStats();
+			Assertions.assertTrue(stats.contains("[route-assets] threads effective="));
+			Assertions.assertTrue(stats.contains("[route-assets] gate max_tick_millis="));
+			Assertions.assertTrue(stats.contains("[route-assets] queue depth="));
+			Assertions.assertTrue(stats.contains("[route-assets] cas verify"));
+			Assertions.assertTrue(stats.contains("[route-assets] raster cache"));
 		}
 	}
 
@@ -123,12 +137,15 @@ public final class RouteAssetServerManagerTest {
 
 	@Test
 	public void threadsAreBoundedNamedDaemonAndLowPriority() throws Exception {
+		// The ceiling bounds how many render workers a single pass may use. Raising it shortens the wall clock
+		// time before a new revision is published, which is what an operator waits for after a restart.
 		final AtomicReference<Thread> renderThread = new AtomicReference<>();
 		try (final RouteAssetServerManager manager = manager(99, (key, snapshot) -> {
-			renderThread.compareAndSet(null, Thread.currentThread());
+			final Thread current = Thread.currentThread();
+			if (current.getName().startsWith("mtr-route-assets-worker-")) renderThread.compareAndSet(null, current);
 			return image(1);
 		})) {
-			Assertions.assertEquals(4, manager.getGenerationThreads());
+			Assertions.assertEquals(8, manager.getGenerationThreads());
 			manager.submitSnapshot(snapshot("Thread"), "thread-check");
 			Assertions.assertTrue(manager.awaitIdle(10_000));
 			Assertions.assertNotNull(renderThread.get());
@@ -276,6 +293,36 @@ public final class RouteAssetServerManagerTest {
 			});
 			Assertions.assertEquals(4, manager.getConfiguredAssetDiagnostics().size());
 			Assertions.assertEquals(0, manager.getMetrics().getFailedGenerations());
+		}
+	}
+
+	@Test
+	public void supersededColdGenerationCarriesCompletedRendersForward() throws Exception {
+		final AtomicInteger renderCalls = new AtomicInteger();
+		final CountDownLatch blockingRenderStarted = new CountDownLatch(1);
+		final CountDownLatch releaseBlockingRender = new CountDownLatch(1);
+		try (final RouteAssetServerManager manager = manager(1, (key, snapshot) -> {
+			if (renderCalls.incrementAndGet() == 5) {
+				blockingRenderStarted.countDown();
+				if (!releaseBlockingRender.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+			}
+			return image(snapshot.getRouteName().hashCode());
+		})) {
+			Assertions.assertEquals("", manager.getRepository().loadHead().getRevision());
+
+			// A cold repository has no HEAD, so every asset needs a render. Supersede that pass while it is
+			// still running, which is what the periodic poll used to do on every cycle forever.
+			manager.submitSnapshot(snapshot("Cold"), "cold");
+			Assertions.assertTrue(blockingRenderStarted.await(10, TimeUnit.SECONDS));
+			manager.submitSnapshot(snapshot("Cold"), "supersede");
+			releaseBlockingRender.countDown();
+			Assertions.assertTrue(manager.awaitIdle(10_000));
+
+			Assertions.assertFalse(manager.getRepository().loadHead().getRevision().isEmpty());
+			// The renders that completed before the supersession must be reused instead of repeated, so the
+			// second generation renders only the assets the first one never reached.
+			Assertions.assertTrue(renderCalls.get() >= 36, "expected every asset to be rendered at least once, got " + renderCalls.get());
+			Assertions.assertTrue(renderCalls.get() <= 38, "expected carried over renders to be reused, got " + renderCalls.get());
 		}
 	}
 

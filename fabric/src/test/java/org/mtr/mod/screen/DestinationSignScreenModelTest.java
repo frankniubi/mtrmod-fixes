@@ -110,6 +110,7 @@ public final class DestinationSignScreenModelTest {
 		Assertions.assertTrue(source.contains("model.selectDestinations"));
 		Assertions.assertFalse(source.contains("selectedDestination.firstLong()"));
 		Assertions.assertTrue(source.contains("textFieldCustomHeader"));
+		Assertions.assertTrue(source.contains("textFieldCustomHeader.setText2(model == null ? \"\" : model.getCustomHeader())"));
 		Assertions.assertTrue(source.contains("selectedDestination, false, false"));
 		Assertions.assertTrue(source.contains("selectedDestination.size() > DestinationSignConfig.MAX_DESTINATIONS"));
 	}

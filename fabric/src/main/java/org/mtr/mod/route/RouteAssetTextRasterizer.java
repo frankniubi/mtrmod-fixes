@@ -12,10 +12,17 @@ import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.io.ByteArrayInputStream;
+import java.lang.ref.WeakReference;
 import java.text.AttributedString;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 @FunctionalInterface
 public interface RouteAssetTextRasterizer {
@@ -143,23 +150,190 @@ public interface RouteAssetTextRasterizer {
 	}
 
 	final class AwtRasterizer implements RouteAssetTextRasterizer {
+		static final int MAX_CACHE_ENTRIES = 1_024;
+		static final int MAX_ENTRY_PIXELS = 262_144;
+		static final long MAX_TOTAL_CACHE_PIXELS = 16_777_216L;
 		private final Font latin;
 		private final Font cjk;
 		private final int replacementCodePoint;
+		private final int maxCacheEntries;
+		private final int maxEntryPixels;
+		private final long maxTotalCachePixels;
+		private final AtomicLong cacheHits = new AtomicLong();
+		private final AtomicLong cacheMisses = new AtomicLong();
+		private final AtomicLong cacheEvictions = new AtomicLong();
+		private long totalPixels;
+		private static final Object INSTANCE_LOCK = new Object();
+		private static final List<WeakReference<AwtRasterizer>> INSTANCES = new ArrayList<>();
+		/**
+		 * Route maps render the same station/interchange labels into several
+		 * resolutions and language variants.  Rasterizing every label for every
+		 * asset is disproportionately expensive on CPU-only servers and on the
+		 * client fallback path, so retain a bounded per-resource LRU.
+		 */
+		private final Map<RasterKey, RasterizedText> cache = new LinkedHashMap<>(64, 0.75F, true);
 
 		private AwtRasterizer(Font latin, Font cjk) {
+			this(latin, cjk, MAX_CACHE_ENTRIES, MAX_ENTRY_PIXELS, MAX_TOTAL_CACHE_PIXELS);
+		}
+
+		AwtRasterizer(Font latin, Font cjk, int maxCacheEntries, int maxEntryPixels, long maxTotalCachePixels) {
 			this.latin = Objects.requireNonNull(latin);
 			this.cjk = Objects.requireNonNull(cjk);
+			if (maxCacheEntries <= 0 || maxEntryPixels <= 0 || maxTotalCachePixels <= 0) {
+				throw new IllegalArgumentException("Route asset raster cache budgets must be positive");
+			}
+			this.maxCacheEntries = maxCacheEntries;
+			this.maxEntryPixels = maxEntryPixels;
+			this.maxTotalCachePixels = maxTotalCachePixels;
 			replacementCodePoint = latin.canDisplay(0xFFFD) || cjk.canDisplay(0xFFFD) ? 0xFFFD : '?';
+			synchronized (INSTANCE_LOCK) {
+				INSTANCES.add(new WeakReference<>(this));
+			}
 		}
 
 		@Override
 		public RasterizedText rasterize(String text, int maxWidth, int maxHeight, int fontSizeCjk, int fontSizeLatin, int padding, Alignment alignment, String language) {
+			final String languageMode = Objects.requireNonNull(language, "language").trim().toUpperCase(Locale.ROOT);
+			final RasterKey key = new RasterKey(text, maxWidth, maxHeight, fontSizeCjk, fontSizeLatin, padding, alignment, languageMode);
+			synchronized (cache) {
+				final RasterizedText cached = cache.get(key);
+				if (cached != null) {
+					cacheHits.incrementAndGet();
+					return cached;
+				}
+				cacheMisses.incrementAndGet();
+			}
+			final RasterizedText rendered = rasterizeUncached(text, maxWidth, maxHeight, fontSizeCjk, fontSizeLatin, padding, alignment, languageMode);
+			final long renderedPixels = (long) rendered.width * rendered.height;
+			if (renderedPixels <= maxEntryPixels) {
+				synchronized (cache) {
+					final RasterizedText existing = cache.get(key);
+					if (existing != null) {
+						cacheHits.incrementAndGet();
+						return existing;
+					}
+					cache.put(key, rendered);
+					totalPixels += renderedPixels;
+					while (cache.size() > maxCacheEntries || totalPixels > maxTotalCachePixels) {
+						final Map.Entry<RasterKey, RasterizedText> eldest = cache.entrySet().iterator().next();
+						cache.remove(eldest.getKey());
+						totalPixels -= (long) eldest.getValue().width * eldest.getValue().height;
+						cacheEvictions.incrementAndGet();
+					}
+				}
+			}
+			return rendered;
+		}
+
+		long getCacheHits() {
+			return cacheHits.get();
+		}
+
+		long getCacheMisses() {
+			return cacheMisses.get();
+		}
+
+		long getCacheEvictions() {
+			return cacheEvictions.get();
+		}
+
+		long getTotalPixels() {
+			synchronized (cache) {
+				return totalPixels;
+			}
+		}
+
+		int getCacheEntries() {
+			synchronized (cache) {
+				return cache.size();
+			}
+		}
+
+		static AwtRasterizer latestInstance() {
+			synchronized (INSTANCE_LOCK) {
+				for (int index = INSTANCES.size() - 1; index >= 0; index--) {
+					final AwtRasterizer instance = INSTANCES.get(index).get();
+					if (instance != null) return instance;
+					INSTANCES.remove(index);
+				}
+				return null;
+			}
+		}
+
+		static CacheStats snapshotStats() {
+			long entries = 0;
+			long pixels = 0;
+			long hits = 0;
+			long misses = 0;
+			long evictions = 0;
+			int liveInstances = 0;
+			synchronized (INSTANCE_LOCK) {
+				final Iterator<WeakReference<AwtRasterizer>> iterator = INSTANCES.iterator();
+				while (iterator.hasNext()) {
+					final AwtRasterizer instance = iterator.next().get();
+					if (instance == null) {
+						iterator.remove();
+						continue;
+					}
+					liveInstances++;
+					entries += instance.getCacheEntries();
+					pixels += instance.getTotalPixels();
+					hits += instance.getCacheHits();
+					misses += instance.getCacheMisses();
+					evictions += instance.getCacheEvictions();
+				}
+			}
+			return new CacheStats(liveInstances, entries, pixels, hits, misses, evictions);
+		}
+
+		static final class CacheStats {
+			private final int liveInstances;
+			private final long entries;
+			private final long pixels;
+			private final long hits;
+			private final long misses;
+			private final long evictions;
+
+			private CacheStats(int liveInstances, long entries, long pixels, long hits, long misses, long evictions) {
+				this.liveInstances = liveInstances;
+				this.entries = entries;
+				this.pixels = pixels;
+				this.hits = hits;
+				this.misses = misses;
+				this.evictions = evictions;
+			}
+
+			int getLiveInstances() {
+				return liveInstances;
+			}
+
+			long getEntries() {
+				return entries;
+			}
+
+			long getPixels() {
+				return pixels;
+			}
+
+			long getHits() {
+				return hits;
+			}
+
+			long getMisses() {
+				return misses;
+			}
+
+			long getEvictions() {
+				return evictions;
+			}
+		}
+
+		private RasterizedText rasterizeUncached(String text, int maxWidth, int maxHeight, int fontSizeCjk, int fontSizeLatin, int padding, Alignment alignment, String languageMode) {
 			if (maxWidth <= 0) return new RasterizedText(new byte[0], 0, 0);
 			final boolean oneRow = alignment == null;
 			final String value = text == null || text.isEmpty() ? TranslationProvider.GUI_MTR_UNTITLED.getString() : text;
 			final String[] defaultTextSplit = value.split("\\|");
-			final String languageMode = Objects.requireNonNull(language, "language").trim().toUpperCase(Locale.ROOT);
 			if (!languageMode.equals("NORMAL") && !languageMode.equals("CJK") && !languageMode.equals("LATIN")) throw new IllegalArgumentException("Unsupported route asset language");
 			final String[] filtered = Arrays.stream(defaultTextSplit).filter(part -> isCjk(part) == languageMode.equals("CJK")).toArray(String[]::new);
 			final String[] selectedTextSplit = languageMode.equals("NORMAL") || filtered.length == 0 ? defaultTextSplit : filtered;
@@ -224,6 +398,43 @@ public interface RouteAssetTextRasterizer {
 			} finally {
 				graphics.dispose();
 				image.flush();
+			}
+		}
+
+		private static final class RasterKey {
+			private final String text;
+			private final int maxWidth;
+			private final int maxHeight;
+			private final int fontSizeCjk;
+			private final int fontSizeLatin;
+			private final int padding;
+			private final Alignment alignment;
+			private final String language;
+
+			private RasterKey(String text, int maxWidth, int maxHeight, int fontSizeCjk, int fontSizeLatin, int padding, Alignment alignment, String language) {
+				this.text = text;
+				this.maxWidth = maxWidth;
+				this.maxHeight = maxHeight;
+				this.fontSizeCjk = fontSizeCjk;
+				this.fontSizeLatin = fontSizeLatin;
+				this.padding = padding;
+				this.alignment = alignment;
+				this.language = language;
+			}
+
+			@Override
+			public boolean equals(Object object) {
+				if (this == object) return true;
+				if (!(object instanceof RasterKey)) return false;
+				final RasterKey other = (RasterKey) object;
+				return maxWidth == other.maxWidth && maxHeight == other.maxHeight && fontSizeCjk == other.fontSizeCjk
+						&& fontSizeLatin == other.fontSizeLatin && padding == other.padding && alignment == other.alignment
+						&& Objects.equals(text, other.text) && language.equals(other.language);
+			}
+
+			@Override
+			public int hashCode() {
+				return Objects.hash(text, maxWidth, maxHeight, fontSizeCjk, fontSizeLatin, padding, alignment, language);
 			}
 		}
 

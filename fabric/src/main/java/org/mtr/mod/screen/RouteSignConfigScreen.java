@@ -58,7 +58,12 @@ public final class RouteSignConfigScreen extends ScreenExtension implements IGui
 		buttonSelectPlatform = new ButtonWidgetExtension(0, 0, 0, SQUARE_SIZE,
 				TextHelper.translatable("gui.mtr.route_sign_select_platform"), button -> openPlatformSelector());
 		textFieldCustomPlatformHeader = new TextFieldWidgetExtension(0, 0, 0, SQUARE_SIZE,
-				RouteSignConfig.MAX_CUSTOM_HEADER_UTF8_BYTES, TextCase.DEFAULT, null, lastValidCustomPlatformHeader);
+				RouteSignConfig.MAX_CUSTOM_HEADER_UTF8_BYTES, TextCase.DEFAULT, null, null);
+		// The last constructor argument is a suggestion/placeholder, not the current value.
+		// Leaving the saved header there makes the widget's actual value empty; tick2() then
+		// interprets that empty value as a user edit and clears the header before the second
+		// mtr:brush open.  Seed the editable value explicitly instead.
+		textFieldCustomPlatformHeader.setText2(lastValidCustomPlatformHeader);
 		for (int index = 0; index < buttonsStyle.length; index++) {
 			final RouteSignStyleMode mode = RouteSignStyleMode.values()[index];
 			buttonsStyle[index] = new ButtonWidgetExtension(0, 0, 0, SQUARE_SIZE,

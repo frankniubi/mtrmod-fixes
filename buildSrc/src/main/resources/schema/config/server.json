@@ -22,7 +22,11 @@
 		},
 		"routeTextureGenerationThreads": {
 			"type": "integer",
-			"default": 1
+			"default": 0
+		},
+		"routeTextureGenerationMaxTickMillis": {
+			"type": "integer",
+			"default": 55
 		},
 		"routeTextureRetainedRevisions": {
 			"type": "integer",

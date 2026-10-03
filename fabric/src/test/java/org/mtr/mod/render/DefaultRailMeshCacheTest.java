@@ -50,6 +50,38 @@ public final class DefaultRailMeshCacheTest {
 	}
 
 	@Test
+	public void prewarmCooldownOnlyAppliesToExhaustedScansAndChunkMovementBreaksIt() {
+		final long now = 10_000L;
+		Assertions.assertFalse(DefaultRailMeshCache.shouldPrewarm(now, now + 1_000L, 0, 0));
+		Assertions.assertTrue(DefaultRailMeshCache.shouldPrewarm(now + 1_000L, now + 1_000L, 0, 0));
+		Assertions.assertFalse(DefaultRailMeshCache.shouldPrewarm(now, now + 1_000L, DefaultRailMeshCache.PREWARM_RESCAN_DISTANCE - 0.01, 0));
+		Assertions.assertTrue(DefaultRailMeshCache.shouldPrewarm(now, now + 1_000L, DefaultRailMeshCache.PREWARM_RESCAN_DISTANCE, 0));
+		Assertions.assertTrue(DefaultRailMeshCache.shouldPrewarm(now, now + 1_000L, 0, -DefaultRailMeshCache.PREWARM_RESCAN_DISTANCE));
+	}
+
+	@Test
+	public void prewarmNextDeadlineKeepsCappedScansHotAndCoolsExhaustedScans() {
+		final long now = 50_000L;
+		Assertions.assertEquals(now + DefaultRailMeshCache.PREWARM_INTERVAL_NANOS, DefaultRailMeshCache.nextPrewarmNanos(now, DefaultRailMeshCache.PrewarmScan.EXHAUSTED));
+		Assertions.assertEquals(now, DefaultRailMeshCache.nextPrewarmNanos(now, DefaultRailMeshCache.PrewarmScan.CAPPED));
+	}
+
+	@Test
+	public void renderDistanceChangesInvalidateThePrewarmCooldown() {
+		Assertions.assertFalse(DefaultRailMeshCache.renderDistanceChanged(224D, 224D));
+		Assertions.assertTrue(DefaultRailMeshCache.renderDistanceChanged(224D, 256D));
+		Assertions.assertTrue(DefaultRailMeshCache.renderDistanceChanged(Double.NaN, 224D));
+	}
+
+	@Test
+	public void prewarmDeadlineComparisonSurvivesNanoTimeWrap() {
+		final long beforeWrap = Long.MAX_VALUE - 5L;
+		final long deadlineAfterWrap = beforeWrap + 10L;
+		Assertions.assertFalse(DefaultRailMeshCache.deadlineReached(beforeWrap, deadlineAfterWrap));
+		Assertions.assertTrue(DefaultRailMeshCache.deadlineReached(deadlineAfterWrap + 1L, deadlineAfterWrap));
+	}
+
+	@Test
 	public void cellBatchingRetainsVoxelOcclusionSelection() throws Exception {
 		Path renderRailsPath = Path.of("src", "main", "java", "org", "mtr", "mod", "render", "RenderRails.java");
 		if (!Files.exists(renderRailsPath)) {

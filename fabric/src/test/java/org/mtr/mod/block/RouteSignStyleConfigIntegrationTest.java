@@ -22,6 +22,7 @@ public final class RouteSignStyleConfigIntegrationTest {
 		Assertions.assertTrue(block.contains("getCustomPlatformHeader()"));
 		Assertions.assertTrue(screen.contains("new ButtonWidgetExtension[RouteSignStyleMode.values().length]"));
 		Assertions.assertTrue(screen.contains("TextFieldWidgetExtension"));
+		Assertions.assertTrue(screen.contains("textFieldCustomPlatformHeader.setText2(lastValidCustomPlatformHeader)"));
 		Assertions.assertTrue(screen.contains("styleMode != RouteSignStyleMode.RAILWAY"));
 		Assertions.assertTrue(screen.contains("selectedPlatformIds"));
 		Assertions.assertTrue(screen.contains("RouteSignConfig.create(platformIds, styleMode, customHeader)"));

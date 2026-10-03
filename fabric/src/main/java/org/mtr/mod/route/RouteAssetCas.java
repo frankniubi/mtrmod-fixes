@@ -1,5 +1,8 @@
 package org.mtr.mod.route;
 
+import org.mtr.libraries.com.google.gson.JsonArray;
+import org.mtr.libraries.com.google.gson.JsonElement;
+import org.mtr.libraries.com.google.gson.JsonObject;
 import org.mtr.libraries.com.google.gson.JsonParser;
 
 import javax.imageio.ImageIO;
@@ -21,11 +24,17 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -34,10 +43,24 @@ public final class RouteAssetCas {
 	private final Path outputRoot;
 	private final int rendererVersion;
 	private final Path objectRoot;
+	private final Path verifiedIndexPath;
 	private final ConcurrentHashMap<String, Object> admissionLocks = new ConcurrentHashMap<>();
 	private final ConcurrentHashMap<Path, VerifiedStamp> verifiedObjects = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<String, PersistedStamp> persistedVerified = new ConcurrentHashMap<>();
+	private final Object persistedIndexLock = new Object();
+	private final AtomicBoolean persistedIndexDirty = new AtomicBoolean(false);
+	private final ScheduledExecutorService persistedIndexFlusher;
+	private final Thread shutdownHook;
+	private final AtomicBoolean closed = new AtomicBoolean();
+	private final AtomicLong memoryHits = new AtomicLong();
+	private final AtomicLong persistedHits = new AtomicLong();
+	private final AtomicLong fullVerifications = new AtomicLong();
+	private final AtomicLong fullVerificationNanos = new AtomicLong();
+	private final AtomicLong flushNanos = new AtomicLong();
 
 	private static final Pattern PREFIX_PATTERN = Pattern.compile("[0-9a-f]{2}");
+	private static final String VERIFIED_INDEX_FILE = "verified-index.json";
+	private static final long VERIFIED_INDEX_FLUSH_MILLIS = 30_000L;
 
 	public RouteAssetCas(Path outputRoot, int rendererVersion) throws IOException {
 		if (rendererVersion < 0) {
@@ -46,7 +69,28 @@ public final class RouteAssetCas {
 		this.outputRoot = outputRoot.toAbsolutePath().normalize();
 		this.rendererVersion = rendererVersion;
 		objectRoot = this.outputRoot.resolve("v" + rendererVersion).resolve("objects");
+		verifiedIndexPath = this.outputRoot.resolve("v" + rendererVersion).resolve(VERIFIED_INDEX_FILE);
 		Files.createDirectories(objectRoot);
+		persistedIndexFlusher = Executors.newSingleThreadScheduledExecutor(r -> {
+			final Thread t = new Thread(r, "mtr-route-verified-index-flusher");
+			t.setDaemon(true);
+			return t;
+		});
+		loadPersistedIndex();
+		persistedIndexFlusher.scheduleWithFixedDelay(() -> {
+			if (persistedIndexDirty.get()) {
+				try { flushPersistedIndex(); } catch (IOException ignored) {}
+			}
+		}, VERIFIED_INDEX_FLUSH_MILLIS, VERIFIED_INDEX_FLUSH_MILLIS, TimeUnit.MILLISECONDS);
+		Thread registeredHook = null;
+		try {
+			registeredHook = new Thread(() -> {
+				try { if (persistedIndexDirty.get()) flushPersistedIndex(); } catch (IOException ignored) {}
+				try { persistedIndexFlusher.shutdownNow(); } catch (RuntimeException ignored) {}
+			}, "mtr-route-verified-index-shutdown");
+			Runtime.getRuntime().addShutdownHook(registeredHook);
+		} catch (RuntimeException ignored) {}
+		shutdownHook = registeredHook;
 	}
 
 	public String putPng(byte[] encodedPng) throws IOException {
@@ -79,10 +123,28 @@ public final class RouteAssetCas {
 		final Path path = pathFor(validHash, type);
 		try {
 			final VerifiedStamp before = readStamp(path);
-			if (before.equals(verifiedObjects.get(path))) return Optional.of(path);
+			final VerifiedStamp cached = verifiedObjects.get(path);
+			if (cached != null && before.equals(cached)) {
+				memoryHits.incrementAndGet();
+				return Optional.of(path);
+			}
+			// Persistent index fast path — same trust model as the in-memory cache (size/mtime/fileKey)
+			// but survives JVM restarts. This eliminates the ~6 min / 120k-object re-validation on cold start
+			// without weakening integrity (serving path still validates on miss, put() always validates).
+			final PersistedStamp persisted = persistedVerified.get(path.toAbsolutePath().normalize().toString());
+			if (persisted != null && persisted.matches(before)) {
+				persistedHits.incrementAndGet();
+				verifiedObjects.put(path, before);
+				return Optional.of(path);
+			}
+			final long validationStarted = System.nanoTime();
 			final VerifiedStamp after = validateObject(path, validHash, type);
+			fullVerifications.incrementAndGet();
+			fullVerificationNanos.addAndGet(Math.max(0, System.nanoTime() - validationStarted));
 			if (!before.equals(after)) throw new IOException("Route asset CAS object changed during validation");
 			verifiedObjects.put(path, after);
+			persistedVerified.put(path.toAbsolutePath().normalize().toString(), PersistedStamp.from(before));
+			persistedIndexDirty.set(true);
 			return Optional.of(path);
 		} catch (IOException | RuntimeException exception) {
 			verifiedObjects.remove(path);
@@ -142,6 +204,8 @@ public final class RouteAssetCas {
 				final long size = Files.size(object);
 				Files.deleteIfExists(object);
 				verifiedObjects.remove(object);
+				persistedVerified.remove(object.toAbsolutePath().normalize().toString());
+				persistedIndexDirty.set(true);
 				totalBytes -= size;
 				deletedBytes += size;
 				deletedObjects++;
@@ -178,7 +242,12 @@ public final class RouteAssetCas {
 					}
 					validateObject(temporary, hash, type);
 					moveAtomically(temporary, target);
-					verifiedObjects.put(target, validateObject(target, hash, type));
+					{
+						final VerifiedStamp stamp = validateObject(target, hash, type);
+						verifiedObjects.put(target, stamp);
+						persistedVerified.put(target.toAbsolutePath().normalize().toString(), PersistedStamp.from(stamp));
+						persistedIndexDirty.set(true);
+					}
 					return hash;
 				} finally {
 					Files.deleteIfExists(temporary);
@@ -233,7 +302,12 @@ public final class RouteAssetCas {
 			validateObject(temporary, hash, MediaType.PNG);
 			moveAtomically(temporary, target);
 			moved = true;
-			verifiedObjects.put(target, validateObject(target, hash, MediaType.PNG));
+			{
+				final VerifiedStamp stamp = validateObject(target, hash, MediaType.PNG);
+				verifiedObjects.put(target, stamp);
+				persistedVerified.put(target.toAbsolutePath().normalize().toString(), PersistedStamp.from(stamp));
+				persistedIndexDirty.set(true);
+			}
 			return true;
 		} catch (IOException | RuntimeException exception) {
 			verifiedObjects.remove(target);
@@ -341,6 +415,89 @@ public final class RouteAssetCas {
 		} catch (IOException exception) {
 			return Long.MIN_VALUE;
 		}
+	}
+
+	/** Visible for testing. */
+	public void flushVerifiedIndex() throws IOException { flushPersistedIndex(); }
+	/** Visible for testing. */
+	public int persistedVerifiedSize() { return persistedVerified.size(); }
+	public long getMemoryHits() { return memoryHits.get(); }
+	public long getPersistedHits() { return persistedHits.get(); }
+	public long getFullVerifications() { return fullVerifications.get(); }
+	public long getFullVerificationNanos() { return fullVerificationNanos.get(); }
+	public long getFlushNanos() { return flushNanos.get(); }
+	public void close() {
+		if (!closed.compareAndSet(false, true)) return;
+		try {
+			if (persistedIndexDirty.get()) flushPersistedIndex();
+		} catch (IOException ignored) {
+		}
+		if (shutdownHook != null) {
+			try {
+				Runtime.getRuntime().removeShutdownHook(shutdownHook);
+			} catch (IllegalStateException ignored) {
+				// JVM shutdown is already in progress.
+			} catch (RuntimeException ignored) {
+				// A shutdown hook may already have been removed by the runtime.
+			}
+		}
+		try {
+			persistedIndexFlusher.shutdownNow();
+		} catch (RuntimeException ignored) {
+		}
+	}
+
+	private void loadPersistedIndex() {
+		if (!Files.isRegularFile(verifiedIndexPath)) return;
+		try {
+			final String text = Files.readString(verifiedIndexPath, StandardCharsets.UTF_8);
+			final JsonObject root = JsonParser.parseString(text).getAsJsonObject();
+			final JsonArray arr = root.has("entries") && root.get("entries").isJsonArray() ? root.getAsJsonArray("entries") : new JsonArray();
+			for (final JsonElement el : arr) {
+				if (!el.isJsonObject()) continue;
+				final JsonObject o = el.getAsJsonObject();
+				if (!o.has("path") || !o.has("size") || !o.has("mtime")) continue;
+				final String p = o.get("path").getAsString();
+				final long size = o.get("size").getAsLong();
+				final long mtime = o.get("mtime").getAsLong();
+				final String fileKeyStr = o.has("fileKey") && !o.get("fileKey").isJsonNull() ? o.get("fileKey").getAsString() : "";
+				persistedVerified.put(p, new PersistedStamp(size, mtime, fileKeyStr));
+			}
+		} catch (IOException | RuntimeException ignored) {}
+	}
+
+	private void flushPersistedIndex() throws IOException {
+		final long started = System.nanoTime();
+		synchronized (persistedIndexLock) {
+			final JsonObject root = new JsonObject();
+			root.addProperty("rendererVersion", rendererVersion);
+			final JsonArray arr = new JsonArray();
+			for (final Map.Entry<String, PersistedStamp> e : persistedVerified.entrySet()) {
+				final JsonObject o = new JsonObject();
+				o.addProperty("path", e.getKey());
+				o.addProperty("size", e.getValue().size);
+				o.addProperty("mtime", e.getValue().mtimeMillis);
+				o.addProperty("fileKey", e.getValue().fileKeyStr);
+				arr.add(o);
+			}
+			root.add("entries", arr);
+			final byte[] bytes = root.toString().getBytes(StandardCharsets.UTF_8);
+			final Path tmp = verifiedIndexPath.resolveSibling("." + VERIFIED_INDEX_FILE + ".tmp");
+			Files.createDirectories(verifiedIndexPath.getParent());
+			Files.write(tmp, bytes, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+			try { Files.move(tmp, verifiedIndexPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); } catch (AtomicMoveNotSupportedException ex) { Files.move(tmp, verifiedIndexPath, StandardCopyOption.REPLACE_EXISTING); }
+			persistedIndexDirty.set(false);
+		}
+		flushNanos.addAndGet(Math.max(0, System.nanoTime() - started));
+	}
+
+	private static final class PersistedStamp {
+		private final long size;
+		private final long mtimeMillis;
+		private final String fileKeyStr;
+		private PersistedStamp(long size, long mtimeMillis, String fileKeyStr) { this.size = size; this.mtimeMillis = mtimeMillis; this.fileKeyStr = fileKeyStr == null ? "" : fileKeyStr; }
+		static PersistedStamp from(VerifiedStamp s) { return new PersistedStamp(s.size, s.modified.toMillis(), s.fileKey == null ? "" : s.fileKey.toString()); }
+		boolean matches(VerifiedStamp s) { if (s.size != size) return false; if (s.modified.toMillis() != mtimeMillis) return false; final String cur = s.fileKey == null ? "" : s.fileKey.toString(); return cur.equals(fileKeyStr); }
 	}
 
 	private static final class VerifiedStamp {

@@ -73,7 +73,11 @@ public final class DestinationSignConfigScreen extends ScreenExtension implement
 
 		buttonDestination = new ButtonWidgetExtension(0, 0, 0, SQUARE_SIZE, TextHelper.translatable("gui.mtr.destination_sign_select_destination"), button -> openDestinationSelector());
 		textFieldCustomHeader = new TextFieldWidgetExtension(0, 0, 0, SQUARE_SIZE, DestinationSignConfig.MAX_CUSTOM_HEADER_UTF8_BYTES,
-				TextCase.DEFAULT, null, model == null ? "" : model.getCustomHeader());
+				TextCase.DEFAULT, null, null);
+		// TextFieldWidgetExtension's final argument is only a suggestion.  Seed the
+		// actual value so an existing header is not cleared on the first tick after
+		// reopening the sign with mtr:brush.
+		textFieldCustomHeader.setText2(model == null ? "" : model.getCustomHeader());
 		buttonWidthMinus = stepButton("-", () -> model.adjustWidth(-1));
 		buttonWidthPlus = stepButton("+", () -> model.adjustWidth(1));
 		buttonHeightMinus = stepButton("-", () -> model.adjustHeight(-1));
