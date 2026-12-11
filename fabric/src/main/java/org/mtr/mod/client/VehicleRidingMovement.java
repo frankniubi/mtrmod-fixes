@@ -49,7 +49,6 @@ public class VehicleRidingMovement {
 	private static int pressingBrakeTicks = 0;
 	private static int pressingDoorsTicks = 0;
 	private static int pressingAtoTicks = 0;
-	private static int doorOverrideTicks;
 	// Client-only seated view: lowers the first-person camera (see CameraSeatedMixin); other players still see the player standing
 	private static boolean seated;
 	private static boolean sitKeyWasDown;
@@ -86,13 +85,9 @@ public class VehicleRidingMovement {
 		pressingDoorsTicks = isHoldingDriverKeyNew && driverKey.canOpenDoors && KeyBindings.TRAIN_TOGGLE_DOORS.isPressed() ? pressingDoorsTicks + 1 : 0;
 		pressingAtoTicks = isHoldingDriverKeyNew && driverKey.canDrive && KeyBindings.TRAIN_TOGGLE_DOORS.isPressed() ? pressingAtoTicks + 1 : 0;
 
-		if (sendPositionUpdateTime > 0 && sendPositionUpdateTime <= System.currentTimeMillis() || isHoldingDriverKeyNew != isHoldingDriverKey || pressingAccelerateTicks == 1 || pressingBrakeTicks == 1 || pressingDoorsTicks == 1 || pressingAtoTicks == 1 || doorOverrideTicks == 1) {
+		if (sendPositionUpdateTime > 0 && sendPositionUpdateTime <= System.currentTimeMillis() || isHoldingDriverKeyNew != isHoldingDriverKey || pressingAccelerateTicks == 1 || pressingBrakeTicks == 1 || pressingDoorsTicks == 1 || pressingAtoTicks == 1) {
 			isHoldingDriverKey = isHoldingDriverKeyNew;
 			sendUpdate(false);
-		}
-
-		if (doorOverrideTicks > 0) {
-			doorOverrideTicks--;
 		}
 
 		final boolean sitKeyDown = KeyBindings.VEHICLE_SIT.isPressed();
@@ -320,14 +315,6 @@ public class VehicleRidingMovement {
 
 	public static boolean isRiding(long vehicleId) {
 		return vehicleId == ridingVehicleId;
-	}
-
-	public static void overrideDoors() {
-		final double oldDoorOverrideTicks = doorOverrideTicks;
-		doorOverrideTicks = 2;
-		if (oldDoorOverrideTicks == 0) {
-			sendUpdate(false);
-		}
 	}
 
 	/**

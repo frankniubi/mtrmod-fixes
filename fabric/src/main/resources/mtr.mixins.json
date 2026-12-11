@@ -12,7 +12,9 @@
 		"CameraSeatedMixin",
 		"ClientChunkLightUpdateMixin",
 		"ClientWorldRenderingMixin",
-		"PlayerRendererOffsetMixin"
+		"EntityRainMixin",
+		"PlayerRendererOffsetMixin",
+		"WorldRendererWeatherMixin"
 	],
 	"server": [],
 	"injectors": {

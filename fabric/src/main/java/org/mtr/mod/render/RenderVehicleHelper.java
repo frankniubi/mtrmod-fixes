@@ -14,6 +14,8 @@ public class RenderVehicleHelper {
 	private static final int CHECK_DOOR_RADIUS_XZ = 1;
 	private static final int CHECK_DOOR_RADIUS_Y = 2;
 	private static final double RIDE_STEP_THRESHOLD = 0.75;
+	private static final double WEATHER_COVER_MIN_Y_OFFSET = 0.5;
+	private static final double WEATHER_COVER_HEAD_Y_OFFSET = 1.5;
 
 	/**
 	 * @return whether the doorway is close to platform blocks, unlocked platform screen doors, or unlocked automatic platform gates
@@ -58,24 +60,9 @@ public class RenderVehicleHelper {
 		return canOpenDoors;
 	}
 
-	public static double getDoorBlockedAmount(Box doorway, double playerX, double playerY, double playerZ) {
-		// TODO disable door holding for now
-		if (false && playerX > doorway.getMinXMapped() - HALF_PLAYER_WIDTH && playerX < doorway.getMaxXMapped() + HALF_PLAYER_WIDTH && Utilities.isBetween(playerY, doorway.getMinYMapped(), doorway.getMaxYMapped()) && playerZ > doorway.getMinZMapped() - HALF_PLAYER_WIDTH && playerZ < doorway.getMaxZMapped() + HALF_PLAYER_WIDTH) {
-			final double halfWidth = (doorway.getMaxZMapped() - doorway.getMinZMapped()) / 2;
-			final double distance = Math.min(playerZ - HALF_PLAYER_WIDTH - doorway.getMinZMapped(), doorway.getMaxZMapped() - HALF_PLAYER_WIDTH - playerZ);
-			return Utilities.clamp((halfWidth - distance) / halfWidth, 0, 1);
-		} else {
-			return 0;
-		}
-	}
-
 	public static void renderFloorOrDoorway(Box floorOrDoorway, int color, Vector3d playerPosition, PositionAndRotation positionAndRotation, boolean useOffset) {
 		final ClientPlayerEntity clientPlayerEntity = MinecraftClient.getInstance().getPlayerMapped();
 		if (clientPlayerEntity != null && clientPlayerEntity.isHolding(Items.BRUSH.get())) {
-			final Vector3d corner1 = positionAndRotation.transformForwards(new Vector3d(floorOrDoorway.getMinXMapped(), floorOrDoorway.getMaxYMapped(), floorOrDoorway.getMinZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
-			final Vector3d corner2 = positionAndRotation.transformForwards(new Vector3d(floorOrDoorway.getMaxXMapped(), floorOrDoorway.getMaxYMapped(), floorOrDoorway.getMinZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
-			final Vector3d corner3 = positionAndRotation.transformForwards(new Vector3d(floorOrDoorway.getMaxXMapped(), floorOrDoorway.getMaxYMapped(), floorOrDoorway.getMaxZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
-			final Vector3d corner4 = positionAndRotation.transformForwards(new Vector3d(floorOrDoorway.getMinXMapped(), floorOrDoorway.getMaxYMapped(), floorOrDoorway.getMaxZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
 			final int newColor = boxContains(floorOrDoorway,
 					playerPosition.getXMapped() - HALF_PLAYER_WIDTH,
 					playerPosition.getYMapped(),
@@ -93,13 +80,15 @@ public class RenderVehicleHelper {
 					playerPosition.getYMapped(),
 					playerPosition.getZMapped() + HALF_PLAYER_WIDTH
 			) ? 0xFF00FF00 : color;
-			final Vector3d zeroVector = Vector3d.getZeroMapped();
-			MainRenderer.scheduleRender(QueuedRenderLayer.LINES, (graphicsHolder, offset) -> {
-				drawLine(graphicsHolder, corner1, corner2, useOffset ? offset : zeroVector, newColor);
-				drawLine(graphicsHolder, corner2, corner3, useOffset ? offset : zeroVector, newColor);
-				drawLine(graphicsHolder, corner3, corner4, useOffset ? offset : zeroVector, newColor);
-				drawLine(graphicsHolder, corner4, corner1, useOffset ? offset : zeroVector, newColor);
-			});
+			renderBoxPlane(floorOrDoorway, floorOrDoorway.getMaxYMapped(), newColor, positionAndRotation, useOffset);
+		}
+	}
+
+	public static void renderWeatherCover(Box weatherCoverBox, Vector3d playerPosition, PositionAndRotation positionAndRotation, boolean useOffset) {
+		final ClientPlayerEntity clientPlayerEntity = MinecraftClient.getInstance().getPlayerMapped();
+		if (clientPlayerEntity != null && clientPlayerEntity.isHolding(Items.BRUSH.get())) {
+			final int color = isBelowWeatherCover(weatherCoverBox, playerPosition.getXMapped(), playerPosition.getYMapped(), playerPosition.getZMapped()) ? 0xFF00FF00 : 0xFF00FFFF;
+			renderBoxPlane(weatherCoverBox, weatherCoverBox.getMinYMapped(), color, positionAndRotation, useOffset);
 		}
 	}
 
@@ -118,6 +107,29 @@ public class RenderVehicleHelper {
 				box.getMinZMapped(),
 				box.getMaxZMapped()
 		);
+	}
+
+	public static boolean isBelowWeatherCover(Box weatherCoverBox, double playerX, double playerY, double playerZ) {
+		return playerX + HALF_PLAYER_WIDTH >= weatherCoverBox.getMinXMapped()
+				&& playerX - HALF_PLAYER_WIDTH <= weatherCoverBox.getMaxXMapped()
+				&& playerZ + HALF_PLAYER_WIDTH >= weatherCoverBox.getMinZMapped()
+				&& playerZ - HALF_PLAYER_WIDTH <= weatherCoverBox.getMaxZMapped()
+				&& weatherCoverBox.getMinYMapped() >= playerY + WEATHER_COVER_MIN_Y_OFFSET
+				&& weatherCoverBox.getMaxYMapped() >= playerY + WEATHER_COVER_HEAD_Y_OFFSET;
+	}
+
+	private static void renderBoxPlane(Box box, double y, int color, PositionAndRotation positionAndRotation, boolean useOffset) {
+		final Vector3d corner1 = positionAndRotation.transformForwards(new Vector3d(box.getMinXMapped(), y, box.getMinZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
+		final Vector3d corner2 = positionAndRotation.transformForwards(new Vector3d(box.getMaxXMapped(), y, box.getMinZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
+		final Vector3d corner3 = positionAndRotation.transformForwards(new Vector3d(box.getMaxXMapped(), y, box.getMaxZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
+		final Vector3d corner4 = positionAndRotation.transformForwards(new Vector3d(box.getMinXMapped(), y, box.getMaxZMapped()), Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
+		final Vector3d zeroVector = Vector3d.getZeroMapped();
+		MainRenderer.scheduleRender(QueuedRenderLayer.LINES, (graphicsHolder, offset) -> {
+			drawLine(graphicsHolder, corner1, corner2, useOffset ? offset : zeroVector, color);
+			drawLine(graphicsHolder, corner2, corner3, useOffset ? offset : zeroVector, color);
+			drawLine(graphicsHolder, corner3, corner4, useOffset ? offset : zeroVector, color);
+			drawLine(graphicsHolder, corner4, corner1, useOffset ? offset : zeroVector, color);
+		});
 	}
 
 	private static void drawLine(GraphicsHolder graphicsHolder, Vector3d corner1, Vector3d corner2, Vector3d offset, int color) {
