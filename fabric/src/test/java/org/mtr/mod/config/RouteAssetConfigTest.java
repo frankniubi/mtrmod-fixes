@@ -95,4 +95,22 @@ public final class RouteAssetConfigTest {
 		Assertions.assertEquals("route-textures", server.getRouteTextureOutputDirectory());
 		Assertions.assertEquals("https://cdn.example.test/assets", server.getRouteTexturePublicBaseUrl());
 	}
+
+	@Test
+	public void disabledServerSettingPreservesValuesWithoutActivatingOverride() {
+		final Client client = new Client(new JsonReader(new JsonObject()));
+		client.upsertRouteTextureServerSetting("play.example.com:25566", false, "https://mirror.example.com/rt", RouteTextureProxyMode.SYSTEM_IE, "127.0.0.1:2080");
+
+		Assertions.assertEquals(1, client.getRouteTextureServerSettings().size());
+		Assertions.assertFalse(client.getRouteTextureServerSettings().get(0).getEnabled());
+		Assertions.assertEquals("https://mirror.example.com/rt", client.getRouteTextureServerSettings().get(0).getPublicBaseUrlOverride());
+		Assertions.assertNull(client.findRouteTextureServerSetting("play.example.com:25566"));
+		Assertions.assertEquals("", client.getEffectiveRouteTexturePublicBaseUrlOverride("play.example.com:25566"));
+		Assertions.assertEquals(RouteTextureProxyMode.DIRECT, client.getEffectiveRouteTextureProxyMode("play.example.com:25566"));
+
+		client.upsertRouteTextureServerSetting("play.example.com:25566", true, "https://mirror.example.com/rt", RouteTextureProxyMode.SYSTEM_IE, "127.0.0.1:2080");
+		Assertions.assertNotNull(client.findRouteTextureServerSetting("play.example.com:25566"));
+		Assertions.assertEquals("https://mirror.example.com/rt", client.getEffectiveRouteTexturePublicBaseUrlOverride("play.example.com:25566"));
+		Assertions.assertEquals(RouteTextureProxyMode.SYSTEM_IE, client.getEffectiveRouteTextureProxyMode("play.example.com:25566"));
+	}
 }

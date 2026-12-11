@@ -73,6 +73,7 @@ public final class Client extends ClientSchema {
 			if (setting != null && !setting.getServerAddress().isEmpty()) {
 				result.add(new RouteTextureServerSetting(
 						setting.getServerAddress(),
+						setting.getEnabled(),
 						setting.getPublicBaseUrlOverride(),
 						setting.getHttpProxyMode(),
 						setting.getHttpProxyAddress()
@@ -89,22 +90,27 @@ public final class Client extends ClientSchema {
 			if (setting == null) continue;
 			final String normalized = setting.getServerAddress();
 			if (normalized.isEmpty()) continue;
-			upsertRouteTextureServerSetting(normalized, setting.getPublicBaseUrlOverride(), setting.getHttpProxyMode(), setting.getHttpProxyAddress());
+			upsertRouteTextureServerSetting(normalized, setting.getEnabled(), setting.getPublicBaseUrlOverride(), setting.getHttpProxyMode(), setting.getHttpProxyAddress());
 		}
 	}
 
 	public void upsertRouteTextureServerSetting(String serverAddress, String publicBaseUrlOverride, RouteTextureProxyMode httpProxyMode, String httpProxyAddress) {
+		upsertRouteTextureServerSetting(serverAddress, true, publicBaseUrlOverride, httpProxyMode, httpProxyAddress);
+	}
+
+	public void upsertRouteTextureServerSetting(String serverAddress, boolean enabled, String publicBaseUrlOverride, RouteTextureProxyMode httpProxyMode, String httpProxyAddress) {
 		final String normalized = RouteTextureServerSetting.normalizeServerAddress(serverAddress);
 		if (normalized.isEmpty()) return;
 		for (final RouteTextureServerSetting existing : routeTextureServerSettings) {
 			if (existing != null && normalized.equals(existing.getServerAddress())) {
+				existing.setEnabled(enabled);
 				existing.setPublicBaseUrlOverride(publicBaseUrlOverride);
 				existing.setHttpProxyMode(httpProxyMode);
 				existing.setHttpProxyAddress(httpProxyAddress);
 				return;
 			}
 		}
-		routeTextureServerSettings.add(new RouteTextureServerSetting(normalized, publicBaseUrlOverride, httpProxyMode, httpProxyAddress));
+		routeTextureServerSettings.add(new RouteTextureServerSetting(normalized, enabled, publicBaseUrlOverride, httpProxyMode, httpProxyAddress));
 	}
 
 	public boolean removeRouteTextureServerSetting(String serverAddress) {
@@ -118,19 +124,19 @@ public final class Client extends ClientSchema {
 		final String normalized = RouteTextureServerSetting.normalizeServerAddress(serverAddress);
 		if (normalized.isEmpty()) return null;
 		for (final RouteTextureServerSetting setting : routeTextureServerSettings) {
-			if (setting != null && normalized.equals(setting.getServerAddress())) {
+			if (setting != null && setting.getEnabled() && normalized.equals(setting.getServerAddress())) {
 				return setting;
 			}
 		}
 		final String withoutDefaultPort = RouteTextureServerSetting.stripDefaultPort(normalized);
 		for (final RouteTextureServerSetting setting : routeTextureServerSettings) {
-			if (setting != null && withoutDefaultPort.equals(RouteTextureServerSetting.stripDefaultPort(setting.getServerAddress()))) {
+			if (setting != null && setting.getEnabled() && withoutDefaultPort.equals(RouteTextureServerSetting.stripDefaultPort(setting.getServerAddress()))) {
 				return setting;
 			}
 		}
 		final String hostOnly = RouteTextureServerSetting.extractHost(normalized);
 		for (final RouteTextureServerSetting setting : routeTextureServerSettings) {
-			if (setting != null && hostOnly.equals(setting.getServerAddress())) {
+			if (setting != null && setting.getEnabled() && hostOnly.equals(setting.getServerAddress())) {
 				return setting;
 			}
 		}

@@ -8,6 +8,10 @@
 		"serverAddress": {
 			"type": "string"
 		},
+		"enabled": {
+			"type": "boolean",
+			"default": true
+		},
 		"publicBaseUrlOverride": {
 			"type": "string"
 		},

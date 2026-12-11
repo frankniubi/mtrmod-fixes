@@ -12,8 +12,13 @@ public final class RouteTextureServerSetting extends RouteTextureServerSettingSc
 	}
 
 	public RouteTextureServerSetting(String serverAddress, String publicBaseUrlOverride, RouteTextureProxyMode httpProxyMode, String httpProxyAddress) {
+		this(serverAddress, true, publicBaseUrlOverride, httpProxyMode, httpProxyAddress);
+	}
+
+	public RouteTextureServerSetting(String serverAddress, boolean enabled, String publicBaseUrlOverride, RouteTextureProxyMode httpProxyMode, String httpProxyAddress) {
 		super();
 		this.serverAddress = normalizeServerAddress(serverAddress);
+		this.enabled = enabled;
 		this.publicBaseUrlOverride = publicBaseUrlOverride == null ? "" : publicBaseUrlOverride.trim();
 		this.httpProxyMode = httpProxyMode == null ? RouteTextureProxyMode.DIRECT : httpProxyMode;
 		this.httpProxyAddress = httpProxyAddress == null ? "" : httpProxyAddress.trim();
@@ -32,6 +37,10 @@ public final class RouteTextureServerSetting extends RouteTextureServerSettingSc
 		return normalizeServerAddress(serverAddress);
 	}
 
+	public boolean getEnabled() {
+		return enabled;
+	}
+
 	public String getPublicBaseUrlOverride() {
 		return publicBaseUrlOverride == null ? "" : publicBaseUrlOverride.trim();
 	}
@@ -46,6 +55,10 @@ public final class RouteTextureServerSetting extends RouteTextureServerSettingSc
 
 	public void setServerAddress(String serverAddress) {
 		this.serverAddress = normalizeServerAddress(serverAddress);
+	}
+
+	public void setEnabled(boolean enabled) {
+		this.enabled = enabled;
 	}
 
 	public void setPublicBaseUrlOverride(String publicBaseUrlOverride) {
