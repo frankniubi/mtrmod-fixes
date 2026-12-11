@@ -145,7 +145,7 @@ public class RenderVehicles implements IGui {
 						} else {
 							openDoorways = new ObjectArrayList<>();
 							vehicleResourceCache.doorways.forEach(doorway -> {
-								final boolean canOpenDoors = RenderVehicleHelper.canOpenDoors(doorway, absoluteVehicleCarPositionAndRotation, vehicle.persistentVehicleData.getDoorValue() * 2);
+								final boolean canOpenDoors = RenderVehicleHelper.canOpenDoors(doorway, absoluteVehicleCarPositionAndRotation, vehicle.persistentVehicleData.getDoorValue() * 2, RenderVehicleHelper.VEHICLE_CHECK_DOOR_RADIUS_XZ);
 								if (vehicle.persistentVehicleData.checkCanOpenDoors() && canOpenDoors) {
 									openDoorways.add(new ObjectDoubleImmutablePair<>(doorway, 0));
 								}

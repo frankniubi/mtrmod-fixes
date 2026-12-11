@@ -11,6 +11,7 @@ import org.mtr.mod.block.PlatformHelper;
 public class RenderVehicleHelper {
 
 	public static final float HALF_PLAYER_WIDTH = 0.3F;
+	public static final int VEHICLE_CHECK_DOOR_RADIUS_XZ = 2;
 	private static final int CHECK_DOOR_RADIUS_XZ = 1;
 	private static final int CHECK_DOOR_RADIUS_Y = 2;
 	private static final double RIDE_STEP_THRESHOLD = 0.75;
@@ -21,6 +22,13 @@ public class RenderVehicleHelper {
 	 * @return whether the doorway is close to platform blocks, unlocked platform screen doors, or unlocked automatic platform gates
 	 */
 	public static boolean canOpenDoors(Box doorway, PositionAndRotation positionAndRotation, double doorValue) {
+		return canOpenDoors(doorway, positionAndRotation, doorValue, CHECK_DOOR_RADIUS_XZ);
+	}
+
+	/**
+	 * @return whether the doorway is within {@code checkDoorRadiusXZ} blocks of platform blocks, unlocked platform screen doors, or unlocked automatic platform gates
+	 */
+	public static boolean canOpenDoors(Box doorway, PositionAndRotation positionAndRotation, double doorValue, int checkDoorRadiusXZ) {
 		final ClientWorld clientWorld = MinecraftClient.getInstance().getWorldMapped();
 		if (clientWorld == null) {
 			return false;
@@ -36,11 +44,17 @@ public class RenderVehicleHelper {
 		final double maxY = Math.max(Math.max(doorwayPosition1.getYMapped(), doorwayPosition2.getYMapped()), Math.max(doorwayPosition3.getYMapped(), doorwayPosition4.getYMapped()));
 		final double minZ = Math.min(Math.min(doorwayPosition1.getZMapped(), doorwayPosition2.getZMapped()), Math.min(doorwayPosition3.getZMapped(), doorwayPosition4.getZMapped()));
 		final double maxZ = Math.max(Math.max(doorwayPosition1.getZMapped(), doorwayPosition2.getZMapped()), Math.max(doorwayPosition3.getZMapped(), doorwayPosition4.getZMapped()));
+		final int startX = (int) Math.floor(minX - checkDoorRadiusXZ);
+		final int endX = (int) Math.floor(maxX + checkDoorRadiusXZ);
+		final int startY = (int) Math.floor(minY - CHECK_DOOR_RADIUS_Y);
+		final int endY = (int) Math.floor(maxY + CHECK_DOOR_RADIUS_Y);
+		final int startZ = (int) Math.floor(minZ - checkDoorRadiusXZ);
+		final int endZ = (int) Math.floor(maxZ + checkDoorRadiusXZ);
 		boolean canOpenDoors = false;
 
-		for (double checkX = minX - CHECK_DOOR_RADIUS_XZ; checkX <= maxX + CHECK_DOOR_RADIUS_XZ; checkX++) {
-			for (double checkY = minY - CHECK_DOOR_RADIUS_Y; checkY <= maxY + CHECK_DOOR_RADIUS_Y; checkY++) {
-				for (double checkZ = minZ - CHECK_DOOR_RADIUS_XZ; checkZ <= maxZ + CHECK_DOOR_RADIUS_XZ; checkZ++) {
+		for (int checkX = startX; checkX <= endX; checkX++) {
+			for (int checkY = startY; checkY <= endY; checkY++) {
+				for (int checkZ = startZ; checkZ <= endZ; checkZ++) {
 					final BlockPos checkPos = Init.newBlockPos(checkX, checkY, checkZ);
 					final BlockState blockState = clientWorld.getBlockState(checkPos);
 					final Block block = blockState.getBlock();
