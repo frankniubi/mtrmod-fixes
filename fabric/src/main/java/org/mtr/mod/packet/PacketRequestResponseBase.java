@@ -46,6 +46,7 @@ public abstract class PacketRequestResponseBase extends PacketHandler {
 
 	@Override
 	public final void runClient() {
+		ClientPacketHelper.notifyMtrServerDetected();
 		runClientInbound(new JsonReader(Utilities.parseJson(content)));
 	}
 

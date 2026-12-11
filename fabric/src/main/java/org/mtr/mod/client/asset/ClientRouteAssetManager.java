@@ -27,6 +27,7 @@ import org.mtr.mod.route.RouteAssetNegotiation;
 import org.mtr.mod.route.RouteAssetProtocol;
 import org.mtr.mod.route.RouteAssetType;
 import org.mtr.mod.route.RouteAssetVariantPolicy;
+import org.mtr.mod.screen.RouteAssetEnablePromptScreen;
 import org.mtr.mod.screen.RouteAssetLoadingScreen;
 
 import javax.annotation.Nullable;
@@ -88,6 +89,9 @@ public final class ClientRouteAssetManager {
 	private Supplier<String> observedDimensionSupplier = () -> "";
 	private ClientRouteAssetGpuCache<DecodedNativeImage, RouteAssetTextureHandle> gpuCache;
 	private LoadingScreenController loadingScreenController = LoadingScreenController.NONE;
+	private EnablePromptController enablePromptController = EnablePromptController.NONE;
+	private boolean mtrServerDetected;
+	private boolean enablePromptShownForConnection;
 
 	private String multiplayerAddress = "";
 	private String currentServerId = "";
@@ -190,6 +194,10 @@ public final class ClientRouteAssetManager {
 		final boolean newPacketConnection = session.getState() == ClientRouteAssetSession.State.DISCONNECTED;
 		closeLoadingScreen();
 		resetRouteTextureState(newPacketConnection);
+		if (newPacketConnection) {
+			mtrServerDetected = false;
+			enablePromptShownForConnection = false;
+		}
 		if (session.getState() != ClientRouteAssetSession.State.DISCONNECTED) {
 			session.disconnect();
 			cancelDocumentWork();
@@ -447,7 +455,26 @@ public final class ClientRouteAssetManager {
 			}
 		}
 		reportStatus(nowMillis);
+		maybeOpenEnablePrompt();
 		flushObservedKeys(nowMillis);
+	}
+
+	public synchronized void onMtrServerPacketReceived() {
+		if (!multiplayerAddress.isEmpty() && session.getState() != ClientRouteAssetSession.State.DISCONNECTED) {
+			mtrServerDetected = true;
+		}
+	}
+
+	private void maybeOpenEnablePrompt() {
+		if (!available || multiplayerAddress.isEmpty() || !mtrServerDetected || enablePromptShownForConnection || settings == null) return;
+		final boolean featureDisabled = !settings.isEnabled();
+		final boolean resolutionTooHigh = settings.getResolution() > 3;
+		if (!featureDisabled && !resolutionTooHigh) return;
+		final ClientRouteAssetSession.State state = session.getState();
+		if (state != ClientRouteAssetSession.State.DISABLED && state != ClientRouteAssetSession.State.LOCAL_FALLBACK) return;
+		if (!enablePromptController.canOpen()) return;
+		enablePromptShownForConnection = true;
+		enablePromptController.open(new EnablePromptContext(multiplayerAddress, featureDisabled, resolutionTooHigh, settings.getResolution()));
 	}
 
 	private void reportStatus(long nowMillis) {
@@ -582,6 +609,8 @@ public final class ClientRouteAssetManager {
 		pinnedHashes = Collections.emptySet();
 		settings = null;
 		nextMaintenanceMillis = 0;
+		mtrServerDetected = false;
+		enablePromptShownForConnection = false;
 		resetSyncUi();
 		packetFallbackReceiver.disconnect();
 	}
@@ -665,6 +694,10 @@ public final class ClientRouteAssetManager {
 
 	void installLoadingScreenController(LoadingScreenController loadingScreenController) {
 		this.loadingScreenController = Objects.requireNonNull(loadingScreenController, "loadingScreenController");
+	}
+
+	void installEnablePromptController(EnablePromptController enablePromptController) {
+		this.enablePromptController = Objects.requireNonNull(enablePromptController, "enablePromptController");
 	}
 
 	private void cancelDocumentWork() {
@@ -1098,6 +1131,7 @@ public final class ClientRouteAssetManager {
 			manager.installDownloader(ClientRouteAssetDownloader.withPacketFallback(manager.diskCache, createDownloadExecutor(downloadConcurrency), manager::requestPacketFallback, downloadConcurrency));
 			manager.installGpuCache(new ClientRouteAssetGpuCache<>(manager.correlateDecodeGeneration(createDecodeExecutor()), manager::decodeRouteTexture, manager::registerRouteTexture, System::nanoTime, RouteAssetProtocol.DEFAULT_GPU_CACHE_BYTES));
 			manager.installLoadingScreenController(new MinecraftLoadingScreenController());
+			manager.installEnablePromptController(new MinecraftEnablePromptController());
 			manager.installStatusListener(new MinecraftStatusListener());
 		}
 		return manager;
@@ -1200,6 +1234,66 @@ public final class ClientRouteAssetManager {
 		public void close(Object screenToken) {
 			if (isCurrent(screenToken)) MinecraftClient.getInstance().openScreen(null);
 		}
+	}
+
+	private static final class MinecraftEnablePromptController implements EnablePromptController {
+		@Override
+		public boolean canOpen() {
+			final MinecraftClient client = MinecraftClient.getInstance();
+			return client.getWorldMapped() != null && client.getCurrentScreenMapped() == null;
+		}
+
+		@Override
+		public void open(EnablePromptContext context) {
+			MinecraftClient.getInstance().openScreen(new Screen(new RouteAssetEnablePromptScreen(context)));
+		}
+	}
+
+	public static final class EnablePromptContext {
+		private final String serverAddress;
+		private final boolean featureDisabled;
+		private final boolean resolutionTooHigh;
+		private final int currentResolution;
+
+		public EnablePromptContext(String serverAddress, boolean featureDisabled, boolean resolutionTooHigh, int currentResolution) {
+			this.serverAddress = Objects.requireNonNull(serverAddress, "serverAddress");
+			this.featureDisabled = featureDisabled;
+			this.resolutionTooHigh = resolutionTooHigh;
+			this.currentResolution = currentResolution;
+		}
+
+		public String getServerAddress() {
+			return serverAddress;
+		}
+
+		public boolean isFeatureDisabled() {
+			return featureDisabled;
+		}
+
+		public boolean isResolutionTooHigh() {
+			return resolutionTooHigh;
+		}
+
+		public int getCurrentResolution() {
+			return currentResolution;
+		}
+	}
+
+	interface EnablePromptController {
+		EnablePromptController NONE = new EnablePromptController() {
+			@Override
+			public boolean canOpen() {
+				return false;
+			}
+
+			@Override
+			public void open(EnablePromptContext context) {
+			}
+		};
+
+		boolean canOpen();
+
+		void open(EnablePromptContext context);
 	}
 
 	private static final class InstanceHolder {

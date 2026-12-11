@@ -21,6 +21,7 @@ public class ConfigScreen extends MTRScreenBase implements IGui {
 	private final Client client = Config.getClient();
 	private final int initialDynamicTextureResolution = client.getDynamicTextureResolution();
 	private final LanguageDisplay initialLanguageDisplay = client.getLanguageDisplay();
+	private final boolean initialServerRouteTexturesEnabled = client.getServerRouteTexturesEnabled();
 
 	private final ButtonWidgetExtension buttonShowAnnouncementMessages;
 	private final ButtonWidgetExtension buttonUseTTSAnnouncements;
@@ -31,6 +32,7 @@ public class ConfigScreen extends MTRScreenBase implements IGui {
 	private final ButtonWidgetExtension buttonDefaultRail3D;
 	private final ButtonWidgetExtension buttonUseMTRFont;
 	private final ButtonWidgetExtension buttonDisableShadowsForShaders;
+	private final ButtonWidgetExtension buttonServerRouteTextures;
 	private final ButtonWidgetExtension buttonRouteTextureServers;
 	private final ButtonWidgetExtension buttonSupportPatreon;
 
@@ -72,6 +74,10 @@ public class ConfigScreen extends MTRScreenBase implements IGui {
 			client.toggleDisableShadowsForShaders();
 			setButtonText(button, client.getDisableShadowsForShaders());
 		});
+		buttonServerRouteTextures = new ButtonWidgetExtension(0, 0, 0, BUTTON_HEIGHT, TextHelper.literal(""), button -> {
+			client.toggleServerRouteTexturesEnabled();
+			setButtonText(button, client.getServerRouteTexturesEnabled());
+		});
 		buttonRouteTextureServers = new ButtonWidgetExtension(0, 0, 0, BUTTON_HEIGHT, TextHelper.literal(""), button -> MinecraftClient.getInstance().openScreen(new Screen(new RouteTextureServersScreen(this))));
 		buttonSupportPatreon = new ButtonWidgetExtension(0, 0, 0, BUTTON_HEIGHT, TextHelper.literal(""), button -> Util.getOperatingSystem().open("https://www.patreon.com/minecraft_transit_railway"));
 	}
@@ -91,7 +97,10 @@ public class ConfigScreen extends MTRScreenBase implements IGui {
 		IDrawing.setPositionAndWidth(buttonDefaultRail3D, width - SQUARE_SIZE - BUTTON_WIDTH, startY + BUTTON_HEIGHT * (i++) + SQUARE_SIZE, BUTTON_WIDTH);
 		IDrawing.setPositionAndWidth(buttonUseMTRFont, width - SQUARE_SIZE - BUTTON_WIDTH, startY + BUTTON_HEIGHT * (i++) + SQUARE_SIZE, BUTTON_WIDTH);
 		IDrawing.setPositionAndWidth(buttonDisableShadowsForShaders, width - SQUARE_SIZE - BUTTON_WIDTH, startY + BUTTON_HEIGHT * (i++) + SQUARE_SIZE, BUTTON_WIDTH);
-		IDrawing.setPositionAndWidth(buttonRouteTextureServers, width - SQUARE_SIZE - BUTTON_WIDTH, startY + BUTTON_HEIGHT * (i++) + SQUARE_SIZE, BUTTON_WIDTH);
+		final int toggleWidth = 40;
+		final int routeServersY = startY + BUTTON_HEIGHT * (i++) + SQUARE_SIZE;
+		IDrawing.setPositionAndWidth(buttonServerRouteTextures, width - SQUARE_SIZE - BUTTON_WIDTH - toggleWidth - 4, routeServersY, toggleWidth);
+		IDrawing.setPositionAndWidth(buttonRouteTextureServers, width - SQUARE_SIZE - BUTTON_WIDTH, routeServersY, BUTTON_WIDTH);
 		IDrawing.setPositionAndWidth(buttonSupportPatreon, width - SQUARE_SIZE - BUTTON_WIDTH, startY + BUTTON_HEIGHT * i + SQUARE_SIZE, BUTTON_WIDTH);
 		setButtonText(new ButtonWidget(buttonShowAnnouncementMessages), client.getChatAnnouncements());
 		setButtonText(new ButtonWidget(buttonUseTTSAnnouncements), client.getTextToSpeechAnnouncements());
@@ -99,6 +108,7 @@ public class ConfigScreen extends MTRScreenBase implements IGui {
 		setButtonText(new ButtonWidget(buttonDefaultRail3D), client.getDefaultRail3D());
 		setButtonText(new ButtonWidget(buttonUseMTRFont), client.getUseMTRFont());
 		setButtonText(new ButtonWidget(buttonDisableShadowsForShaders), client.getDisableShadowsForShaders());
+		setButtonText(new ButtonWidget(buttonServerRouteTextures), client.getServerRouteTexturesEnabled());
 		buttonLanguageOptions.setMessage2(client.getLanguageDisplay().translationKey.getText());
 		sliderDynamicTextureResolution.setHeight(BUTTON_HEIGHT);
 		sliderDynamicTextureResolution.setValue(client.getDynamicTextureResolution());
@@ -117,6 +127,7 @@ public class ConfigScreen extends MTRScreenBase implements IGui {
 		addChild(new ClickableWidget(buttonDefaultRail3D));
 		addChild(new ClickableWidget(buttonUseMTRFont));
 		addChild(new ClickableWidget(buttonDisableShadowsForShaders));
+		addChild(new ClickableWidget(buttonServerRouteTextures));
 		addChild(new ClickableWidget(buttonRouteTextureServers));
 		addChild(new ClickableWidget(buttonSupportPatreon));
 	}
@@ -181,6 +192,8 @@ public class ConfigScreen extends MTRScreenBase implements IGui {
 		if (initialDynamicTextureResolution != client.getDynamicTextureResolution() || initialLanguageDisplay != client.getLanguageDisplay()) {
 			DynamicTextureCache.instance.onRouteVariantChanged();
 			ClientRouteAssetManager.getInstance().onVariantChanged();
+		} else if (initialServerRouteTexturesEnabled != client.getServerRouteTexturesEnabled()) {
+			ClientRouteAssetManager.getInstance().onServerSettingsChanged();
 		}
 		Config.save();
 	}

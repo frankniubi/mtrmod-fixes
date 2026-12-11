@@ -494,6 +494,7 @@ public final class InitClient {
 		ClientPacketHelper.setRouteAssetManifestHandler(payload -> ClientRouteAssetManager.getInstance().handleManifest(payload));
 		ClientPacketHelper.setRouteAssetChunkHandler(payload -> ClientRouteAssetManager.getInstance().handlePacketFallbackChunk(payload));
 		ClientPacketHelper.setDestinationSignArrivalsHandler(DestinationSignArrivalsClientCache.INSTANCE::accept);
+		ClientPacketHelper.setMtrServerDetectedHandler(() -> ClientRouteAssetManager.getInstance().onMtrServerPacketReceived());
 
 		BlockTactileMap.BlockEntity.updateSoundSource = TACTILE_MAP_SOUND_INSTANCE::setPos;
 		BlockTactileMap.BlockEntity.onUse = blockPos -> {

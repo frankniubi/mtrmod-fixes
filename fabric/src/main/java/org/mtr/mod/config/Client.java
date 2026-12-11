@@ -44,6 +44,14 @@ public final class Client extends ClientSchema {
 		return serverRouteTexturesEnabled;
 	}
 
+	public void setServerRouteTexturesEnabled(boolean enabled) {
+		serverRouteTexturesEnabled = enabled;
+	}
+
+	public void toggleServerRouteTexturesEnabled() {
+		serverRouteTexturesEnabled = !serverRouteTexturesEnabled;
+	}
+
 	public int getRouteTextureCacheMiB() {
 		return Utilities.clamp((int) routeTextureCacheMiB, 256, 8192);
 	}

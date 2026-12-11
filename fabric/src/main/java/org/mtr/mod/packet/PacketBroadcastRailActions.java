@@ -39,6 +39,7 @@ public final class PacketBroadcastRailActions extends PacketHandler {
 
 	@Override
 	public void runClient() {
+		ClientPacketHelper.notifyMtrServerDetected();
 		MinecraftClientData.getInstance().railActions.clear();
 		MinecraftClientData.getInstance().railActions.addAll(dashboardListItems);
 	}

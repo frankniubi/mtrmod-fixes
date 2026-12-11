@@ -19,6 +19,15 @@ public final class ClientPacketHelper {
 	private static Consumer<PacketRouteAssetManifest.ManifestPayload> routeAssetManifestHandler = payload -> { };
 	private static Consumer<PacketRouteAssetChunk.ChunkPayload> routeAssetChunkHandler = payload -> { };
 	private static Consumer<PacketFetchDestinationSignArrivals.ResponsePayload> destinationSignArrivalsHandler = payload -> { };
+	private static Runnable mtrServerDetectedHandler = () -> { };
+
+	public static void setMtrServerDetectedHandler(Runnable handler) {
+		mtrServerDetectedHandler = handler == null ? () -> { } : handler;
+	}
+
+	public static void notifyMtrServerDetected() {
+		mtrServerDetectedHandler.run();
+	}
 
 	public static void setRouteAssetManifestHandler(Consumer<PacketRouteAssetManifest.ManifestPayload> handler) {
 		routeAssetManifestHandler = handler;
