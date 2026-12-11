@@ -170,7 +170,9 @@ public class RenderVehicles implements IGui {
 									gangwayMovementPositions1.check(floor);
 									gangwayMovementPositions2.check(floor);
 								});
-								vehicleResourceCache.weatherCoverBoxes.forEach(weatherCoverBox -> RenderVehicleHelper.renderWeatherCover(weatherCoverBox, playerPosition, vehicleCarRenderingPositionAndRotation, offsetVector == null));
+								// Keep lambda$render$12 aligned with MTR 4.0.5 so JCM 2.2.3 RenderVehiclesMixin applies cleanly
+								final Runnable renderWeatherCovers = () -> vehicleResourceCache.weatherCoverBoxes.forEach(weatherCoverBox -> RenderVehicleHelper.renderWeatherCover(weatherCoverBox, playerPosition, vehicleCarRenderingPositionAndRotation, offsetVector == null));
+								renderWeatherCovers.run();
 							}
 
 							openDoorways.forEach(openDoorway -> {
