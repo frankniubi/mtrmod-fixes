@@ -137,6 +137,31 @@ public final class RouteAssetCasTest {
 	}
 
 	@Test
+	public void ageBasedGarbageCollectionEvictsExpiredUnpinnedAndPriorVersionObjectsOnly() throws Exception {
+		final RouteAssetCas cas = newCas(root, 3);
+		final String pinnedOld = cas.putPng(png(0xFF000011));
+		final String unpinnedOld = cas.putPng(png(0xFF000022));
+		final String unpinnedFresh = cas.putPng(png(0xFF000033));
+		final long fourDaysAgo = System.currentTimeMillis() - 4L * 24 * 60 * 60 * 1000;
+		Files.setLastModifiedTime(cas.find(pinnedOld, RouteAssetCas.MediaType.PNG).orElseThrow(), FileTime.fromMillis(fourDaysAgo));
+		Files.setLastModifiedTime(cas.find(unpinnedOld, RouteAssetCas.MediaType.PNG).orElseThrow(), FileTime.fromMillis(fourDaysAgo));
+
+		final byte[] priorBytes = png(0xFF000044);
+		final String priorHash = RouteAssetHash.sha256(priorBytes);
+		final Path priorPath = root.resolve("v2").resolve("objects").resolve(priorHash.substring(0, 2)).resolve(priorHash + ".png");
+		Files.createDirectories(priorPath.getParent());
+		Files.write(priorPath, priorBytes);
+		Files.setLastModifiedTime(priorPath, FileTime.fromMillis(fourDaysAgo));
+
+		final RouteAssetCas.GcResult result = cas.garbageCollect(Long.MAX_VALUE, 3L * 24 * 60 * 60 * 1000, Set.of(pinnedOld));
+		Assertions.assertTrue(cas.find(pinnedOld, RouteAssetCas.MediaType.PNG).isPresent(), "pinned objects must survive age GC");
+		Assertions.assertTrue(cas.find(unpinnedFresh, RouteAssetCas.MediaType.PNG).isPresent(), "fresh objects must survive age GC");
+		Assertions.assertTrue(cas.find(unpinnedOld, RouteAssetCas.MediaType.PNG).isEmpty(), "expired unpinned objects must be deleted");
+		Assertions.assertFalse(Files.exists(priorPath), "expired prior renderer-version objects must be deleted");
+		Assertions.assertEquals(2, result.getDeletedObjects());
+	}
+
+	@Test
 	public void concurrentIdenticalAdmissionsShareOneObject() throws Exception {
 		final RouteAssetCas cas = newCas(root, 1);
 		final byte[] png = png(0xFF0A0B0C);

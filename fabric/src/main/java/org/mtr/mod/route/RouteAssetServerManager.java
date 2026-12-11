@@ -54,6 +54,7 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	private final RouteAssetDependencyCatalog catalog;
 	private final RenderFunction renderer;
 	private final int generationThreads;
+	private final long staleAssetMillis;
 	private final String resourceFingerprint;
 	private final RouteAssetMetrics metrics;
 	private final TickLagGate tickLagGate;
@@ -84,6 +85,7 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	private GenerationRequest pending;
 	private List<ConfiguredSignAssetIndex.Entry> configuredSignEntries = Collections.emptyList();
 	private long nextPeriodicRefreshMillis;
+	private long nextGarbageCollectMillis;
 	/**
 	 * Rendered results that are already in the content addressed store but are not yet reachable from a
 	 * published manifest. A generation that gets superseded before it publishes would otherwise discard
@@ -97,6 +99,7 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	private static final int MAX_CONFIGURED_ASSET_DIAGNOSTICS = 64;
 	private static final Set<String> FIXED_ASSET_LANGUAGES = JavaCompat.setOf("NORMAL", "CJK", "LATIN");
 	private static final long PERIODIC_REFRESH_MILLIS = 60_000;
+	private static final long GARBAGE_COLLECT_MIN_INTERVAL_MILLIS = 10L * 60 * 1000;
 	private static final int FULL_CAS_VERIFY_INTERVAL = 10;
 	private static final int WORKER_QUEUE_MULTIPLIER = 4;
 	/**
@@ -126,27 +129,36 @@ public final class RouteAssetServerManager implements AutoCloseable {
 	};
 
 	public RouteAssetServerManager(Path outputRoot, int generationThreads, int retainedRevisions) throws IOException {
-		this(outputRoot, generationThreads, retainedRevisions, 0);
+		this(outputRoot, generationThreads, retainedRevisions, 0, RouteAssetProtocol.DEFAULT_STALE_ASSET_DAYS);
 	}
 
 	public RouteAssetServerManager(Path outputRoot, int generationThreads, int retainedRevisions, int maxTickMillis) throws IOException {
-		this(new RouteAssetRepository(outputRoot, RouteAssetProtocol.RENDERER_VERSION, retainedRevisions), new RouteAssetDataMirror(), new RouteAssetDependencyCatalog(), defaultRenderer(), generationThreads, defaultResourceFingerprint(), new RouteAssetMetrics(), null, maxTickMillis);
+		this(outputRoot, generationThreads, retainedRevisions, maxTickMillis, RouteAssetProtocol.DEFAULT_STALE_ASSET_DAYS);
+	}
+
+	public RouteAssetServerManager(Path outputRoot, int generationThreads, int retainedRevisions, int maxTickMillis, int staleAssetDays) throws IOException {
+		this(new RouteAssetRepository(outputRoot, RouteAssetProtocol.RENDERER_VERSION, retainedRevisions), new RouteAssetDataMirror(), new RouteAssetDependencyCatalog(), defaultRenderer(), generationThreads, defaultResourceFingerprint(), new RouteAssetMetrics(), null, maxTickMillis, staleAssetDays);
 	}
 
 	public RouteAssetServerManager(RouteAssetRepository repository, RouteAssetDataMirror mirror, RouteAssetDependencyCatalog catalog, RenderFunction renderer, int generationThreads, String resourceFingerprint, RouteAssetMetrics metrics) {
-		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, null, 0);
+		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, null, 0, RouteAssetProtocol.DEFAULT_STALE_ASSET_DAYS);
 	}
 
 	public RouteAssetServerManager(RouteAssetRepository repository, RouteAssetDataMirror mirror, RouteAssetDependencyCatalog catalog, RenderFunction renderer, int generationThreads, String resourceFingerprint, RouteAssetMetrics metrics, RefreshNotificationSender refreshNotificationSender) {
-		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, refreshNotificationSender, 0);
+		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, refreshNotificationSender, 0, RouteAssetProtocol.DEFAULT_STALE_ASSET_DAYS);
 	}
 
 	public RouteAssetServerManager(RouteAssetRepository repository, RouteAssetDataMirror mirror, RouteAssetDependencyCatalog catalog, RenderFunction renderer, int generationThreads, String resourceFingerprint, RouteAssetMetrics metrics, RefreshNotificationSender refreshNotificationSender, int maxTickMillis) {
+		this(repository, mirror, catalog, renderer, generationThreads, resourceFingerprint, metrics, refreshNotificationSender, maxTickMillis, RouteAssetProtocol.DEFAULT_STALE_ASSET_DAYS);
+	}
+
+	public RouteAssetServerManager(RouteAssetRepository repository, RouteAssetDataMirror mirror, RouteAssetDependencyCatalog catalog, RenderFunction renderer, int generationThreads, String resourceFingerprint, RouteAssetMetrics metrics, RefreshNotificationSender refreshNotificationSender, int maxTickMillis, int staleAssetDays) {
 		this.repository = Objects.requireNonNull(repository, "repository");
 		this.mirror = Objects.requireNonNull(mirror, "mirror");
 		this.catalog = Objects.requireNonNull(catalog, "catalog");
 		this.renderer = Objects.requireNonNull(renderer, "renderer");
 		this.generationThreads = Math.max(1, Math.min(MAX_GENERATION_THREADS, generationThreads));
+		this.staleAssetMillis = Math.max(0L, staleAssetDays) * 24L * 60 * 60 * 1000;
 		this.resourceFingerprint = RouteAssetHash.requireValid(resourceFingerprint);
 		this.metrics = Objects.requireNonNull(metrics, "metrics");
 		this.tickLagGate = new TickLagGate(maxTickMillis);
@@ -725,6 +737,7 @@ public final class RouteAssetServerManager implements AutoCloseable {
 					lastPublishedMirrorEpoch = request.snapshot.getMutationEpoch();
 				}
 				persistDependencyFingerprints(nextDependencies);
+				maybeGarbageCollect(false);
 				final RouteAssetMetrics.Summary summary = new RouteAssetMetrics.Summary(
 						next.getRevision(), 0, 0, 0, 0, elapsedMillis(startedNanos), bytes, reused, originPort,
 						enumerateMillis, fingerprintMillis, reuseMillis, casReuseMillis, renderMillis, 0, true
@@ -749,6 +762,7 @@ public final class RouteAssetServerManager implements AutoCloseable {
 				lastPublishedMirrorEpoch = request.snapshot.getMutationEpoch();
 			}
 			persistDependencyFingerprints(nextDependencies);
+			maybeGarbageCollect(true);
 			notifyPublishedRevision(next.getRevision());
 			final int[] counts = count(diff);
 			final RouteAssetMetrics.Summary summary = new RouteAssetMetrics.Summary(
@@ -795,6 +809,21 @@ public final class RouteAssetServerManager implements AutoCloseable {
 			repository.saveDependencyFingerprints(fingerprints);
 		} catch (IOException | RuntimeException exception) {
 			Init.LOGGER.warn("Unable to persist route texture dependency fingerprints", exception);
+		}
+	}
+
+	private void maybeGarbageCollect(boolean afterPublish) {
+		final long now = System.currentTimeMillis();
+		if (nextGarbageCollectMillis != 0 && now < nextGarbageCollectMillis) return;
+		nextGarbageCollectMillis = saturatingAdd(now, GARBAGE_COLLECT_MIN_INTERVAL_MILLIS);
+		try {
+			final RouteAssetCas.GcResult result = repository.garbageCollect(RouteAssetProtocol.DEFAULT_SERVER_CAS_MAX_BYTES, staleAssetMillis);
+			if (result.getDeletedObjects() > 0) {
+				Init.LOGGER.info("route_texture side=server event=cas_gc trigger={} deleted_objects={} deleted_bytes={} remaining_bytes={} stale_age_ms={}",
+						afterPublish ? "publish" : "refresh", result.getDeletedObjects(), result.getDeletedBytes(), result.getRemainingBytes(), staleAssetMillis);
+			}
+		} catch (IOException | RuntimeException exception) {
+			Init.LOGGER.warn("Unable to garbage collect stale server route texture objects", exception);
 		}
 	}
 

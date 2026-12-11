@@ -13,8 +13,10 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.LinkOption;
@@ -177,6 +179,14 @@ public final class RouteAssetCas {
 	}
 
 	public GcResult garbageCollect(long maximumBytes, Set<String> pinnedHashes) throws IOException {
+		return garbageCollect(maximumBytes, -1L, pinnedHashes);
+	}
+
+	/**
+	 * Removes unpinned CAS objects that either exceed {@code maxUnusedAgeMillis} (when non-negative) or push
+	 * total CAS storage over {@code maximumBytes}. Also removes expired objects from prior renderer namespaces.
+	 */
+	public GcResult garbageCollect(long maximumBytes, long maxUnusedAgeMillis, Set<String> pinnedHashes) throws IOException {
 		if (maximumBytes < 0) {
 			throw new IllegalArgumentException("CAS maximum bytes cannot be negative");
 		}
@@ -184,35 +194,110 @@ public final class RouteAssetCas {
 		for (final String hash : pinnedHashes) {
 			pinned.add(RouteAssetHash.requireValid(hash));
 		}
-		final List<Path> objects = new ArrayList<>();
-		try (final Stream<Path> paths = Files.walk(objectRoot)) {
-			paths.filter(Files::isRegularFile).filter(path -> MediaType.isSupportedFileName(path.getFileName().toString())).forEach(objects::add);
+		final List<StoredCasObject> objects = new ArrayList<>();
+		if (Files.isDirectory(objectRoot)) {
+			Files.walkFileTree(objectRoot, new SimpleFileVisitor<Path>() {
+				@Override
+				public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+					if (attributes.isRegularFile() && MediaType.isSupportedFileName(path.getFileName().toString())) {
+						objects.add(new StoredCasObject(path, attributes.size(), attributes.lastModifiedTime().toMillis()));
+					}
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFileFailed(Path path, IOException exception) {
+					return FileVisitResult.CONTINUE;
+				}
+			});
 		}
 		long totalBytes = 0;
-		for (final Path object : objects) {
-			totalBytes += Files.size(object);
+		for (final StoredCasObject object : objects) {
+			totalBytes += object.size;
 		}
-		objects.sort(Comparator.comparingLong(RouteAssetCas::lastModified).thenComparing(Path::toString));
+		objects.sort(Comparator.comparingLong((StoredCasObject object) -> object.lastModifiedMillis).thenComparing(object -> object.path.toString()));
+		final boolean checkAge = maxUnusedAgeMillis >= 0;
+		final long oldestAllowedMillis = checkAge ? System.currentTimeMillis() - maxUnusedAgeMillis : Long.MIN_VALUE;
 		long deletedBytes = 0;
 		int deletedObjects = 0;
-		for (final Path object : objects) {
-			if (totalBytes <= maximumBytes) {
-				break;
+		for (final StoredCasObject stored : objects) {
+			final boolean exceedsSizeLimit = totalBytes > maximumBytes;
+			final boolean exceedsAgeLimit = checkAge && stored.lastModifiedMillis < oldestAllowedMillis;
+			if (!exceedsSizeLimit && !exceedsAgeLimit) {
+				continue;
 			}
+			final Path object = stored.path;
 			final String fileName = object.getFileName().toString();
 			final String hash = fileName.substring(0, fileName.indexOf('.'));
 			if (!pinned.contains(hash)) {
-				final long size = Files.size(object);
-				Files.deleteIfExists(object);
-				verifiedObjects.remove(object);
-				persistedVerified.remove(object.toAbsolutePath().normalize().toString());
-				persistedIndexDirty.set(true);
-				totalBytes -= size;
-				deletedBytes += size;
-				deletedObjects++;
+				if (Files.deleteIfExists(object)) {
+					verifiedObjects.remove(object);
+					persistedVerified.remove(object.toAbsolutePath().normalize().toString());
+					persistedIndexDirty.set(true);
+					totalBytes -= stored.size;
+					deletedBytes += stored.size;
+					deletedObjects++;
+				}
 			}
 		}
+		if (checkAge) {
+			final long[] priorDeleted = prunePriorVersions(oldestAllowedMillis);
+			deletedObjects += (int) priorDeleted[0];
+			deletedBytes += priorDeleted[1];
+		}
 		return new GcResult(deletedObjects, deletedBytes, totalBytes);
+	}
+
+	private long[] prunePriorVersions(long oldestAllowedMillis) {
+		long deletedObjects = 0;
+		long deletedBytes = 0;
+		for (int version = rendererVersion - 1; version >= 0; version--) {
+			final Path priorObjects = outputRoot.resolve("v" + version).resolve("objects");
+			if (!Files.isDirectory(priorObjects)) continue;
+			final List<StoredCasObject> priorFiles = new ArrayList<>();
+			try {
+				Files.walkFileTree(priorObjects, new SimpleFileVisitor<Path>() {
+					@Override
+					public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+						if (attributes.isRegularFile() && MediaType.isSupportedFileName(path.getFileName().toString())) {
+							priorFiles.add(new StoredCasObject(path, attributes.size(), attributes.lastModifiedTime().toMillis()));
+						}
+						return FileVisitResult.CONTINUE;
+					}
+
+					@Override
+					public FileVisitResult visitFileFailed(Path path, IOException exception) {
+						return FileVisitResult.CONTINUE;
+					}
+				});
+			} catch (IOException ignored) {
+				continue;
+			}
+			for (final StoredCasObject stored : priorFiles) {
+				if (stored.lastModifiedMillis < oldestAllowedMillis) {
+					try {
+						if (Files.deleteIfExists(stored.path)) {
+							deletedObjects++;
+							deletedBytes += stored.size;
+						}
+					} catch (IOException ignored) {
+					}
+				}
+			}
+		}
+		return new long[]{deletedObjects, deletedBytes};
+	}
+
+	private static final class StoredCasObject {
+		private final Path path;
+		private final long size;
+		private final long lastModifiedMillis;
+
+		private StoredCasObject(Path path, long size, long lastModifiedMillis) {
+			this.path = path;
+			this.size = size;
+			this.lastModifiedMillis = lastModifiedMillis;
+		}
 	}
 
 	public Path getOutputRoot() {

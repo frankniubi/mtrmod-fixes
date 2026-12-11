@@ -238,7 +238,7 @@ public final class Init implements Utilities {
 					if (Config.getServer().isRouteTextureGenerationMaxTickMillisBelowStageOne()) {
 						LOGGER.warn("route_texture side=server event=config_clamped key=routeTextureGenerationMaxTickMillis requested={} effective=51", Config.getServer().getRouteTextureGenerationMaxTickMillisConfigured());
 					}
-					routeAssetServerManager = new RouteAssetServerManager(mtrRoot.resolve(Config.getServer().getRouteTextureOutputDirectory()), Config.getServer().getRouteTextureGenerationThreads(), Config.getServer().getRouteTextureRetainedRevisions(), Config.getServer().getRouteTextureGenerationMaxTickMillis());
+					routeAssetServerManager = new RouteAssetServerManager(mtrRoot.resolve(Config.getServer().getRouteTextureOutputDirectory()), Config.getServer().getRouteTextureGenerationThreads(), Config.getServer().getRouteTextureRetainedRevisions(), Config.getServer().getRouteTextureGenerationMaxTickMillis(), Config.getServer().getRouteTextureStaleAssetDays());
 				} catch (Exception exception) {
 					routeAssetServerManager = null;
 					LOGGER.error("Unable to initialize server route texture assets", exception);

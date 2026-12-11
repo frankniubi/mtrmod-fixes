@@ -167,6 +167,48 @@ public final class RouteAssetRepository {
 		return cas;
 	}
 
+	/**
+	 * Collects every PNG and JSON object hash referenced by HEAD and all retained revisions.
+	 */
+	public synchronized Set<String> collectPinnedHashes() throws IOException {
+		final Set<String> pinned = new HashSet<>();
+		final RouteAssetHead head = loadHead();
+		if (RouteAssetHash.isValid(head.manifestDocumentHash)) pinned.add(head.manifestDocumentHash);
+		if (RouteAssetHash.isValid(head.diffDocumentHash)) pinned.add(head.diffDocumentHash);
+		if (RouteAssetHash.isValid(head.revision)) {
+			for (final RouteAssetManifest.Entry entry : loadManifest(head.revision).getEntries().values()) {
+				pinned.add(entry.getHash());
+			}
+		}
+		if (Files.isDirectory(revisionsPath)) {
+			try (final Stream<Path> paths = Files.list(revisionsPath)) {
+				for (final Path metadataPath : paths.collect(Collectors.toList())) {
+					final String fileName = metadataPath.getFileName().toString();
+					if (!fileName.endsWith(".json")) continue;
+					try {
+						final JsonObject metadata = JsonParser.parseString(JavaCompat.readString(metadataPath, StandardCharsets.UTF_8)).getAsJsonObject();
+						final String revision = metadata.has("revision") ? metadata.get("revision").getAsString() : "";
+						final String manifestHash = metadata.has("manifestHash") ? metadata.get("manifestHash").getAsString() : "";
+						final String diffHash = metadata.has("diffHash") ? metadata.get("diffHash").getAsString() : "";
+						if (RouteAssetHash.isValid(manifestHash)) pinned.add(manifestHash);
+						if (RouteAssetHash.isValid(diffHash)) pinned.add(diffHash);
+						if (RouteAssetHash.isValid(revision) && Files.isRegularFile(snapshotsPath.resolve(revision + ".json"))) {
+							for (final RouteAssetManifest.Entry entry : loadManifest(revision).getEntries().values()) {
+								pinned.add(entry.getHash());
+							}
+						}
+					} catch (IOException | RuntimeException ignored) {
+					}
+				}
+			}
+		}
+		return pinned;
+	}
+
+	public synchronized RouteAssetCas.GcResult garbageCollect(long maximumBytes, long maxUnusedAgeMillis) throws IOException {
+		return cas.garbageCollect(maximumBytes, maxUnusedAgeMillis, collectPinnedHashes());
+	}
+
 	public void close() {
 		cas.close();
 	}

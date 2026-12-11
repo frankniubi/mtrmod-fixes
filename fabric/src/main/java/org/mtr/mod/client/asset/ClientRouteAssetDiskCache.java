@@ -44,7 +44,7 @@ import java.util.regex.Pattern;
 
 public final class ClientRouteAssetDiskCache {
 
-	public static final long MAX_UNUSED_AGE_MILLIS = 30L * 24 * 60 * 60 * 1000;
+	public static final long MAX_UNUSED_AGE_MILLIS = 3L * 24 * 60 * 60 * 1000;
 
 	private static final Pattern PNG_FILE = Pattern.compile("[0-9a-f]{64}\\.png");
 	private static final int MAX_REVISION_PREFIX_BYTES = 4096;
@@ -294,15 +294,24 @@ public final class ClientRouteAssetDiskCache {
 	}
 
 	public PruneResult prune(long maximumBytes, Set<String> pinnedHashes) throws IOException {
-		return prune(maximumBytes, pinnedHashes, getSessionEpoch(), () -> { });
+		return prune(maximumBytes, MAX_UNUSED_AGE_MILLIS, pinnedHashes, getSessionEpoch(), () -> { });
 	}
 
 	public PruneResult prune(long maximumBytes, Set<String> pinnedHashes, long expectedEpoch) throws IOException {
-		return prune(maximumBytes, pinnedHashes, expectedEpoch, () -> { });
+		return prune(maximumBytes, MAX_UNUSED_AGE_MILLIS, pinnedHashes, expectedEpoch, () -> { });
+	}
+
+	public PruneResult prune(long maximumBytes, long maxUnusedAgeMillis, Set<String> pinnedHashes, long expectedEpoch) throws IOException {
+		return prune(maximumBytes, maxUnusedAgeMillis, pinnedHashes, expectedEpoch, () -> { });
 	}
 
 	PruneResult prune(long maximumBytes, Set<String> pinnedHashes, long expectedEpoch, Runnable beforeDelete) throws IOException {
+		return prune(maximumBytes, MAX_UNUSED_AGE_MILLIS, pinnedHashes, expectedEpoch, beforeDelete);
+	}
+
+	PruneResult prune(long maximumBytes, long maxUnusedAgeMillis, Set<String> pinnedHashes, long expectedEpoch, Runnable beforeDelete) throws IOException {
 		if (maximumBytes < 0) throw new IllegalArgumentException("Cache maximum bytes cannot be negative");
+		final long effectiveMaxUnusedAgeMillis = maxUnusedAgeMillis < 0 ? MAX_UNUSED_AGE_MILLIS : maxUnusedAgeMillis;
 		final Set<String> pinned = new HashSet<>();
 		for (final String hash : pinnedHashes) pinned.add(RouteAssetHash.requireValid(hash));
 		// One walk reads size and mtime together; sorting on the cached values avoids a stat per comparison
@@ -327,7 +336,7 @@ public final class ClientRouteAssetDiskCache {
 		objects.sort(Comparator.comparingLong((StoredObject object) -> object.lastModifiedMillis).thenComparing(object -> object.path.toString()));
 		int deletedObjects = 0;
 		long deletedBytes = 0;
-		final long oldestAllowedMillis = System.currentTimeMillis() - MAX_UNUSED_AGE_MILLIS;
+		final long oldestAllowedMillis = System.currentTimeMillis() - effectiveMaxUnusedAgeMillis;
 		for (final StoredObject storedObject : objects) {
 			final Path object = storedObject.path;
 			final boolean exceedsSizeLimit = remainingBytes > maximumBytes;
@@ -350,7 +359,56 @@ public final class ClientRouteAssetDiskCache {
 				}
 			}
 		}
+		final long[] priorDeleted = prunePriorRendererVersions(oldestAllowedMillis, expectedEpoch);
+		deletedObjects += (int) priorDeleted[0];
+		deletedBytes += priorDeleted[1];
 		return new PruneResult(deletedObjects, deletedBytes, remainingBytes);
+	}
+
+	private long[] prunePriorRendererVersions(long oldestAllowedMillis, long expectedEpoch) {
+		long deletedObjects = 0;
+		long deletedBytes = 0;
+		final Path casParent = root.resolve("cas");
+		if (!Files.isDirectory(casParent)) return new long[]{0, 0};
+		final String currentVersionName = Integer.toString(rendererVersion);
+		try (final java.util.stream.Stream<Path> versionDirs = Files.list(casParent)) {
+			final List<Path> priorDirs = new ArrayList<>();
+			versionDirs.forEach(dir -> {
+				if (Files.isDirectory(dir) && !currentVersionName.equals(dir.getFileName().toString())) {
+					priorDirs.add(dir);
+				}
+			});
+			for (final Path versionDir : priorDirs) {
+				final List<StoredObject> priorObjects = new ArrayList<>();
+				Files.walkFileTree(versionDir, new SimpleFileVisitor<Path>() {
+					@Override
+					public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+						if (attributes.isRegularFile() && PNG_FILE.matcher(path.getFileName().toString()).matches()) {
+							priorObjects.add(new StoredObject(path, attributes.size(), attributes.lastModifiedTime().toMillis()));
+						}
+						return FileVisitResult.CONTINUE;
+					}
+
+					@Override
+					public FileVisitResult visitFileFailed(Path path, IOException exception) {
+						return FileVisitResult.CONTINUE;
+					}
+				});
+				for (final StoredObject storedObject : priorObjects) {
+					if (storedObject.lastModifiedMillis >= oldestAllowedMillis) continue;
+					synchronized (sessionEpochGuard) {
+						if (sessionEpoch != expectedEpoch) return new long[]{deletedObjects, deletedBytes};
+						if (lastModified(storedObject.path) >= oldestAllowedMillis) continue;
+						if (Files.deleteIfExists(storedObject.path)) {
+							deletedObjects++;
+							deletedBytes += storedObject.size;
+						}
+					}
+				}
+			}
+		} catch (IOException ignored) {
+		}
+		return new long[]{deletedObjects, deletedBytes};
 	}
 
 	public long advanceSessionEpoch() {

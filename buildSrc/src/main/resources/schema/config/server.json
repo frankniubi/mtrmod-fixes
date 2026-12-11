@@ -30,11 +30,11 @@
 		},
 		"routeTextureRetainedRevisions": {
 			"type": "integer",
-			"default": 32
+			"default": 8
 		},
 		"routeTextureStaleAssetDays": {
 			"type": "integer",
-			"default": 7
+			"default": 3
 		},
 		"useThreadedSimulation": {
 			"type": "boolean"
