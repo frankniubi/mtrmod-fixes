@@ -5,7 +5,7 @@ public final class RouteAssetProtocol {
 	public static final int PROTOCOL_VERSION = 3;
 	public static final int RENDERER_VERSION = 3;
 	public static final int ROUTE_MAP_RENDERER_VERSION = 6;
-	public static final int CORRIDOR_SCHEMA_VERSION = 5;
+	public static final int CORRIDOR_SCHEMA_VERSION = 6;
 	public static final int DESTINATION_SIGN_RENDERER_VERSION = 6;
 	public static final int MIN_REUSABLE_PNG_RENDERER_VERSION = 1;
 	public static final String BUNDLED_RESOURCE_FINGERPRINT = "6c145f55dc6afc6248b7e39518da9c3c68ef2ee308c04c92ccacbf4223c02be7";
@@ -27,6 +27,9 @@ public final class RouteAssetProtocol {
 	public static final int MAX_DESTINATION_SIGN_ATLAS_SPRITES = 4096;
 	public static final int MAX_DESTINATION_SIGN_ATLAS_PIXELS = MAX_PNG_PIXELS;
 	public static final long DEFAULT_GPU_CACHE_BYTES = 256L * 1024 * 1024;
+	public static final long DEFAULT_SERVER_CAS_MAX_BYTES = 1024L * 1024 * 1024;
+	public static final int DEFAULT_STALE_ASSET_DAYS = 3;
+	public static final int DEFAULT_CLIENT_CACHE_EXPIRY_DAYS = 3;
 	public static final long MAX_REVISION_DOWNLOAD_BYTES = 1024L * 1024 * 1024;
 	public static final long NEGOTIATION_TIMEOUT_MILLIS = 1500;
 	public static final long LOADING_SCREEN_DELAY_MILLIS = 150;

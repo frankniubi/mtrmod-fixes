@@ -28,6 +28,7 @@ public final class RouteSignCorridorLayout {
 	public static final int ROUTE_ROW_BASE_HEIGHT = 24;
 	public static final int ROUTE_ROW_GAP = 4;
 	public static final int ROUTE_BADGE_MIN_WIDTH = 38;
+	public static final int ROUTE_BADGE_MAX_WIDTH = 76;
 	public static final int BADGE_HEIGHT = 22;
 	public static final int ROUTE_RULE_WIDTH = 5;
 	public static final int INLINE_GAP = 5;
@@ -54,7 +55,9 @@ public final class RouteSignCorridorLayout {
 			new FontPreset(16, 9, 12, 8, 15),
 			new FontPreset(15, 9, 11, 8, 14),
 			new FontPreset(14, 8, 10, 7, 13),
-			new FontPreset(13, 8, 9, 6, 12)
+			new FontPreset(13, 8, 9, 6, 12),
+			new FontPreset(12, 7, 8, 6, 11),
+			new FontPreset(11, 7, 8, 5, 10)
 	);
 
 	private RouteSignCorridorLayout() {
@@ -141,8 +144,8 @@ public final class RouteSignCorridorLayout {
 
 	private static Optional<RowDraft> fitRow(RouteSignCorridorModel.Model model, RouteSignCorridorModel.RouteRow row,
 			RouteAssetTextRasterizer text, String language, FontPreset preset, ViaStops viaStops) {
-		final int routeBadgeWidth = Math.max(ROUTE_BADGE_MIN_WIDTH,
-				measure(text, displayRouteName(row.getRouteName()), 11, 8, language).width + BADGE_TEXT_PADDING_X * 2);
+		final int routeBadgeWidth = Math.max(ROUTE_BADGE_MIN_WIDTH, Math.min(ROUTE_BADGE_MAX_WIDTH,
+				measureStacked(text, displayRouteName(row.getRouteName()), 11, 8, BADGE_HEIGHT, language).width + BADGE_TEXT_PADDING_X * 2));
 		final int ruleX = CONTENT_PADDING_X;
 		final int routeBadgeX = ruleX + ROUTE_RULE_WIDTH + INLINE_GAP;
 		final int textX = routeBadgeX + routeBadgeWidth + INLINE_GAP;
@@ -157,8 +160,18 @@ public final class RouteSignCorridorLayout {
 				futureStops.size(), futureStops.size());
 		final String countText = pick(count, language);
 		final NaturalSize countSize = measure(text, countText, COUNT_CJK_SIZE, COUNT_LATIN_SIZE, language);
-		final TokenSeed terminal = terminalSeed(model, row, futureStops.get(futureStops.size() - 1), language);
-		final NaturalSize terminalSize = unitSize(text, terminal, preset.terminalCjkSize, preset.terminalLatinSize, language);
+		final RouteSignCorridorModel.StopOccurrence terminalStop = futureStops.get(futureStops.size() - 1);
+		TokenSeed terminal = terminalSeed(model, row, terminalStop, language);
+		NaturalSize terminalSize = unitSize(text, terminal, preset.terminalCjkSize, preset.terminalLatinSize, language);
+		if (terminalSize.width + INLINE_GAP + countSize.width > textWidth
+				&& language.equals("NORMAL")
+				&& terminal.kind == DisplayToken.Kind.TERMINAL) {
+			final String compactTerminal = primaryPart(terminalStop.getStationName());
+			if (!compactTerminal.equals(terminal.displayText)) {
+				terminal = new TokenSeed(DisplayToken.Kind.TERMINAL, compactTerminal, terminal.semanticLabel, terminalStop, "");
+				terminalSize = unitSize(text, terminal, preset.terminalCjkSize, preset.terminalLatinSize, language);
+			}
+		}
 		if (terminalSize.width + INLINE_GAP + countSize.width > textWidth) return Optional.empty();
 
 		final List<TokenSeed> viaSeeds = new ArrayList<>();
@@ -258,6 +271,14 @@ public final class RouteSignCorridorLayout {
 	private static NaturalSize measure(RouteAssetTextRasterizer text, String value, int cjkSize, int latinSize, String language) {
 		final RouteAssetTextRasterizer.RasterizedText rendered = text.rasterize(value, Integer.MAX_VALUE, Integer.MAX_VALUE,
 				cjkSize * MEASURE_SCALE, latinSize * MEASURE_SCALE, 0, null, language);
+		final int width = (rendered.getWidth() + MEASURE_SCALE - 1) / MEASURE_SCALE;
+		final int height = (rendered.getHeight() + MEASURE_SCALE - 1) / MEASURE_SCALE;
+		return new NaturalSize(width, height, width, 0, 0, 0);
+	}
+
+	private static NaturalSize measureStacked(RouteAssetTextRasterizer text, String value, int cjkSize, int latinSize, int maxHeight, String language) {
+		final RouteAssetTextRasterizer.RasterizedText rendered = text.rasterize(value, Integer.MAX_VALUE, maxHeight * MEASURE_SCALE,
+				cjkSize * MEASURE_SCALE, latinSize * MEASURE_SCALE, 0, RouteAssetTextRasterizer.Alignment.CENTER, language);
 		final int width = (rendered.getWidth() + MEASURE_SCALE - 1) / MEASURE_SCALE;
 		final int height = (rendered.getHeight() + MEASURE_SCALE - 1) / MEASURE_SCALE;
 		return new NaturalSize(width, height, width, 0, 0, 0);

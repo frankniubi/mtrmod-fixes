@@ -115,7 +115,7 @@ public final class RouteAssetDependencyCatalogTest {
 		Assertions.assertEquals(3, RouteAssetProtocol.PROTOCOL_VERSION);
 		Assertions.assertEquals(3, RouteAssetProtocol.RENDERER_VERSION);
 		Assertions.assertEquals(6, RouteAssetProtocol.ROUTE_MAP_RENDERER_VERSION);
-		Assertions.assertEquals(5, RouteAssetProtocol.CORRIDOR_SCHEMA_VERSION);
+		Assertions.assertEquals(6, RouteAssetProtocol.CORRIDOR_SCHEMA_VERSION);
 		Assertions.assertEquals(6, RouteAssetProtocol.DESTINATION_SIGN_RENDERER_VERSION);
 		Assertions.assertEquals(1, RouteAssetProtocol.MIN_REUSABLE_PNG_RENDERER_VERSION);
 		for (final java.lang.reflect.Field field : RouteAssetRenderSnapshot.class.getDeclaredFields()) {

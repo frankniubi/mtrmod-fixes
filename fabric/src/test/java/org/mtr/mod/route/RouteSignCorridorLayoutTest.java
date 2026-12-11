@@ -170,6 +170,32 @@ public final class RouteSignCorridorLayoutTest {
 		Assertions.assertTrue(layout(snapshot(routes), constantText(20)).isEmpty());
 	}
 
+	@Test
+	public void trilingualLongHighSpeedRouteNameFitsInRailwayStyleAcrossLanguages() {
+		final RouteAssetRenderSnapshot.Station eastDoondeeD = stationWithName(SELECTED_PLATFORM, SELECTED_STATION, "D", "\u94DC\u94BF\u4E1C|East Doondee");
+		final RouteAssetRenderSnapshot.Station dawsonL = stationWithName(201, 20, "L", "\u9053\u751F|Dawson");
+		final RouteAssetRenderSnapshot.Station unionD = stationWithName(202, 21, "D", "\u8054\u5408\u4E2D\u5FC3|Leahet Zonsin|Union Terminal");
+		final RouteAssetRenderSnapshot.Station dawsonR = stationWithName(203, 20, "R", "\u9053\u751F|Dawson");
+		final RouteAssetRenderSnapshot.Station cenaO = stationWithName(204, 22, "O", "\u518C\u90A3\u6CB3\u6E7E|Cena Riverpond");
+		final RouteAssetRenderSnapshot.Station eastDoondeeA = stationWithName(205, SELECTED_STATION, "A", "\u94DC\u94BF\u4E1C|East Doondee");
+
+		final RouteAssetRenderSnapshot snapshot = snapshot(List.of(
+				route(27, "\u9285\u923F\u9435\u8DEF\u74B0\u7DAB|Doondee Rail Loop|Doondee Titlau Kwaisie",
+						eastDoondeeD, dawsonL, unionD, dawsonR, cenaO, dawsonL, unionD, eastDoondeeA),
+				route(28, "X5", eastDoondeeD, dawsonL, unionD, cenaO),
+				route(29, "X9", eastDoondeeD, dawsonL, unionD)
+		));
+
+		for (final String language : List.of("NORMAL", "CJK", "LATIN")) {
+			final RouteSignCorridorLayout.Layout fitted = RouteSignCorridorLayout.fit(
+					RouteSignCorridorModel.tryBuild(snapshot).orElseThrow(), packagedText, language).orElseThrow();
+			final RouteSignCorridorLayout.RouteRowBox loopRow = fitted.row("\u9285\u923F\u9435\u8DEF\u74B0\u7DAB|Doondee Rail Loop|Doondee Titlau Kwaisie");
+			Assertions.assertTrue(loopRow.getRouteBadgeWidth() <= RouteSignCorridorLayout.ROUTE_BADGE_MAX_WIDTH);
+			Assertions.assertTrue(loopRow.getTextWidth() > 150);
+			assertBounds(fitted);
+		}
+	}
+
 	private static RouteSignCorridorLayout.Layout fit(RouteAssetRenderSnapshot snapshot, RouteAssetTextRasterizer text) {
 		return layout(snapshot, text).orElseThrow();
 	}
