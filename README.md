@@ -3,12 +3,13 @@
 A fork of [Minecraft Transit Railway](https://github.com/Minecraft-Transit-Railway/Minecraft-Transit-Railway) 4.0.x as it runs on the FrankRail server (Fabric 1.20.1), built for **every Minecraft version and loader upstream MTR supports**. It keeps the MTR data format and network protocol, and adds:
 
 - client render-thread performance fixes (rail GPU mesh cache, allocation-light culling, safer dynamic textures),
-- **server-side pre-rendered route textures** served over HTTP/CDN instead of being drawn on every client,
-- a readable **railway route-sign layout** and a branch-merged metro route map,
-- a fast incremental texture sync (≈11 s → ≈1.3 s per update),
-- small client extras (A320 cockpit, sit key, sync status in chat).
+- **server-side pre-rendered route textures** served over HTTP/CDN instead of being drawn on every client, with per-server mirror URL and HTTP / Windows IE system proxy controls in Mod Settings,
+- a readable **railway route-sign layout** (including long multi-part HSR names) and a branch-merged metro route map,
+- a fast incremental texture sync (≈11 s → ≈1.3 s per update) with 3-day automatic stale cache expiry on both server and client,
+- upstream MTR 4.0.6 + **vehicle weather cover (rain protection)** and 2-block vehicle PSD/APG remote door detection,
+- small client extras (A320 cockpit, sit key, ESC-dismissible loading screen, sync status in chat).
 
-Upstream base: `739dba44` on `Minecraft-Transit-Railway/master`. The built mod still reports version `4.0.5`.
+Upstream base: `da04fb0d` on `Minecraft-Transit-Railway/rain-cover` (includes `4.0.6`). The built mod still reports version `4.0.5`.
 
 > 中文简介：这是 FrankRail 服务器在用的 MTR 4.0.5（Fabric 1.20.1）分支。主要改动是客户端渲染性能（铁轨 GPU 网格缓存等）、服务器预渲染线路图 PNG 并通过 HTTP/CDN 下发、铁路版 Route Sign 精简布局、增量同步提速（单次约 11 s → 1.3 s）。CDN 地址可以由服主在 `config/mtr.json` 里设置，也可以由玩家在客户端覆盖，见下文 [CDN 配置](#cdn--自定义-cdn-地址)。
 
@@ -77,24 +78,38 @@ Clients fetch route textures from one base URL. Objects are immutable and conten
 - Empty `routeTexturePublicBaseUrl` (default) = clients use `http://<multiplayer host>:<webserverPort>/mtr/assets/routes/` directly.
 - A custom base must be **HTTPS** and resolve to a public address. Point the CDN origin at `http://<server>:<webserverPort>/mtr/assets/routes/`.
 - The origin sends `Cache-Control: public, max-age=31536000, immutable, no-transform`. Keep `no-transform`: clients check the SHA-256 of every PNG, so image "optimisation" on the CDN (for example Cloudflare Polish) breaks the textures.
-- Other knobs: `routeTextureGenerationThreads` (0 = auto), `routeTextureGenerationMaxTickMillis` (55), `routeTextureRetainedRevisions` (32). Diagnostics: `/mtr routeassets stats`, `/mtr routeassets refresh` (OP 3).
+- Other knobs: `routeTextureGenerationThreads` (0 = auto), `routeTextureGenerationMaxTickMillis` (55), `routeTextureRetainedRevisions` (8), `routeTextureStaleAssetDays` (3, automatically garbage-collects unreferenced server CAS objects and prior renderer versions). Diagnostics: `/mtr routeassets stats`, `/mtr routeassets refresh` (OP 3).
 
-### Players (`config/mtr.json` → `client`)
+### Players (Mod Settings or `config/mtr.json` → `client`)
+
+Open **MTR Config → Server processed resource & proxy settings** in-game to configure each server independently:
+
+- **Server Processed Resource Address**: per-server mirror override (blank = use server-advertised URL).
+- **HTTP Proxy Mode**: `Direct (No Proxy)` / `Allow HTTP Proxy` (custom `host:port` or JVM/env proxy) / `System / IE Proxy` (reads Windows Internet Settings registry, macOS `scutil --proxy`, or Linux env vars directly without JVM flags).
 
 ```json
 {
   "client": {
     "serverRouteTexturesEnabled": true,
-    "routeTexturePublicBaseUrlOverride": "https://my-mirror.example.org/mtr/assets/routes/",
+    "routeTexturePublicBaseUrlOverride": "",
     "routeTextureDownloadConcurrency": 4,
-    "routeTextureCacheMiB": 2048
+    "routeTextureCacheMiB": 512,
+    "routeTextureCacheExpiryDays": 3,
+    "routeTextureServerSettings": [
+      {
+        "serverAddress": "play.example.net:25565",
+        "publicBaseUrlOverride": "https://my-mirror.example.org/mtr/assets/routes/",
+        "httpProxyMode": "SYSTEM_IE",
+        "httpProxyAddress": ""
+      }
+    ]
   }
 }
 ```
 
-- `routeTexturePublicBaseUrlOverride` (new in this fork, default empty) replaces the URL advertised by the server, for example a mirror that is faster from your network. It must be HTTPS and mirror the same origin; hashes are still verified, so a wrong mirror only causes a fallback to local rendering.
+- `routeTextureServerSettings` overrides per server (matching `host:port` or `host`); `routeTexturePublicBaseUrlOverride` remains as a global fallback.
 - `serverRouteTexturesEnabled: false` turns the feature off on that client.
-- Cache lives in `<game dir>/cache/mtr/route-textures/`; delete it while the game is closed to repair it.
+- Unreferenced local cached images older than `routeTextureCacheExpiryDays` (default 3 days) or above `routeTextureCacheMiB` (default 512 MiB) are pruned automatically. Cache lives in `<game dir>/cache/mtr/route-textures/`.
 
 ## Client extras
 
