@@ -123,9 +123,11 @@ public final class ClientRouteAssetDownloaderTest {
 		final AtomicLong now = new AtomicLong();
 		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
 		for (int index = 0; index < OriginCircuitBreaker.FAILURE_THRESHOLD; index++) {
+			if (index == OriginCircuitBreaker.FAILURE_THRESHOLD - 1) now.addAndGet(OriginCircuitBreaker.STALL_MILLIS);
 			Assertions.assertTrue(breaker.allow("https://cdn.example:443"));
 			breaker.onFailure("https://cdn.example:443");
 		}
+		Assertions.assertFalse(breaker.allow("https://cdn.example:443"));
 		now.set(breaker.retryAtMillis("https://cdn.example:443"));
 		final AtomicBoolean current = new AtomicBoolean(true);
 		executor = Executors.newSingleThreadExecutor();
@@ -152,6 +154,59 @@ public final class ClientRouteAssetDownloaderTest {
 
 		Assertions.assertThrows(Exception.class, () -> downloader.download(request(policy, "cancelled-probe", new byte[]{1}, 1, 8, current::get)).get(5, TimeUnit.SECONDS));
 		Assertions.assertTrue(breaker.allow("https://cdn.example:443"), "a cancellation must not permanently reserve the half-open probe");
+	}
+
+	@Test
+	public void cancelAllAbortingInFlightCallsIsNotAnOriginFailure() throws Exception {
+		final ClientRouteAssetUrlPolicy policy = publicPolicy();
+		final AtomicLong now = new AtomicLong();
+		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
+		final java.util.concurrent.CountDownLatch cancelled = new java.util.concurrent.CountDownLatch(1);
+		final java.util.concurrent.CountDownLatch reading = new java.util.concurrent.CountDownLatch(4);
+		executor = Executors.newFixedThreadPool(4);
+		final ClientRouteAssetDownloader downloader = new ClientRouteAssetDownloader(
+				cache(),
+				executor,
+				new ClientRouteAssetDownloader.Transport() {
+					@Override
+					public ClientRouteAssetDownloader.TransportResponse execute(ClientRouteAssetUrlPolicy.ResolvedTarget target) {
+						return new ClientRouteAssetDownloader.TransportResponse(200, -1, null, new InputStream() {
+							@Override
+							public int read() throws IOException {
+								reading.countDown();
+								try {
+									cancelled.await(5, TimeUnit.SECONDS);
+								} catch (InterruptedException exception) {
+									Thread.currentThread().interrupt();
+								}
+								throw new IOException("Canceled");
+							}
+						});
+					}
+
+					@Override
+					public void cancelAll() {
+						cancelled.countDown();
+					}
+				},
+				() -> { },
+				ClientRouteAssetDownloader.PacketFallbackTransport.DISABLED,
+				4,
+				breaker
+		);
+		final List<CompletableFuture<byte[]>> futures = new ArrayList<>();
+		for (int index = 0; index < 4; index++) futures.add(downloader.download(request(policy, "in-flight-" + index, new byte[]{(byte) index}, -1, 8, () -> true)));
+		Assertions.assertTrue(reading.await(5, TimeUnit.SECONDS));
+		Assertions.assertTrue(downloader.isTransferring());
+		now.set(OriginCircuitBreaker.STALL_MILLIS);
+		downloader.cancelAll();
+		for (final CompletableFuture<byte[]> future : futures) Assertions.assertThrows(Exception.class, () -> future.get(5, TimeUnit.SECONDS));
+		final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		while (downloader.isTransferring() && System.nanoTime() < deadline) Thread.sleep(5);
+		Assertions.assertFalse(downloader.isTransferring());
+
+		Assertions.assertEquals(0, breaker.failureStreak("https://cdn.example:443"));
+		Assertions.assertTrue(breaker.allow("https://cdn.example:443"), "a revision notice or rejoin cancelling downloads must leave the origin usable");
 	}
 
 	@Test

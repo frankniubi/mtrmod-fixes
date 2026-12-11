@@ -21,6 +21,8 @@ public final class OriginCircuitBreaker {
 	static final long BASE_BACKOFF_MILLIS = 5_000;
 	static final long MAX_BACKOFF_MILLIS = 300_000;
 	static final int FAILURE_THRESHOLD = 3;
+	/** A failure streak must last this long without a single success before the circuit opens. */
+	static final long STALL_MILLIS = 30_000;
 
 	private final Map<String, State> states = new HashMap<>();
 	private final LongSupplier clock;
@@ -59,9 +61,11 @@ public final class OriginCircuitBreaker {
 	}
 
 	/**
-	 * Records a failed HTTP request. Three consecutive failures open the
-	 * circuit; a failed half-open probe opens it immediately with the next
-	 * exponential delay.
+	 * Records a failed HTTP request. The circuit opens only once at least three
+	 * consecutive failures have spanned {@link #STALL_MILLIS} with no success in
+	 * between, so a few bad objects in an otherwise moving download never cut
+	 * the whole origin off. A failed half-open probe opens it immediately with
+	 * the next exponential delay.
 	 */
 	public synchronized void onFailure(String origin) {
 		final String key = requireOrigin(origin);
@@ -71,8 +75,10 @@ public final class OriginCircuitBreaker {
 			open(state);
 			return;
 		}
+		final long now = clock.getAsLong();
+		if (state.consecutiveFailures == 0) state.streakStartedMillis = now;
 		state.consecutiveFailures++;
-		if (state.consecutiveFailures >= FAILURE_THRESHOLD) {
+		if (state.consecutiveFailures >= FAILURE_THRESHOLD && now - state.streakStartedMillis >= STALL_MILLIS) {
 			state.consecutiveFailures = 0;
 			open(state);
 		}
@@ -110,6 +116,11 @@ public final class OriginCircuitBreaker {
 			state.probeInFlight = false;
 			state.consecutiveFailures = 0;
 		}
+	}
+
+	/** A new server connection starts with every origin considered healthy. */
+	public synchronized void reset() {
+		states.clear();
 	}
 
 	/** Returns true when the origin is currently cooling down. */
@@ -157,6 +168,7 @@ public final class OriginCircuitBreaker {
 
 	private static final class State {
 		private int consecutiveFailures;
+		private long streakStartedMillis;
 		private int openCount;
 		private long openUntilMillis;
 		private boolean open;

@@ -61,6 +61,8 @@ public final class ClientRouteAssetDownloader {
 	private final Set<Future<?>> activeWorkerFutures = ConcurrentHashMap.newKeySet();
 	private final ConcurrentHashMap<String, CompletableFuture<byte[]>> downloadsByHash = new ConcurrentHashMap<>();
 	private final AtomicLong cancellationEpoch = new AtomicLong();
+	private final AtomicLong receivedBytes = new AtomicLong();
+	private final AtomicInteger activeTransfers = new AtomicInteger();
 	private volatile String lastOrigin = "";
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor) {
@@ -169,6 +171,21 @@ public final class ClientRouteAssetDownloader {
 		originCircuitBreaker.onRevisionNotice();
 	}
 
+	/** A new server connection must not inherit a cooldown earned on the previous one. */
+	public void resetOriginHealth() {
+		originCircuitBreaker.reset();
+	}
+
+	/** Total bytes received over HTTP and packet fallback; the manager derives throughput from it. */
+	public long getReceivedBytes() {
+		return receivedBytes.get();
+	}
+
+	/** True while at least one HTTP or packet-fallback transfer is waiting for bytes. */
+	public boolean isTransferring() {
+		return activeTransfers.get() > 0;
+	}
+
 	OriginCircuitBreaker getOriginCircuitBreaker() {
 		return originCircuitBreaker;
 	}
@@ -212,12 +229,19 @@ public final class ClientRouteAssetDownloader {
 				return downloadWithPacketFallback(request, expectedCancellationEpoch, lastFailure == null ? circuitFailure : lastFailure);
 			}
 			boolean outcomeRecorded = false;
+			activeTransfers.incrementAndGet();
 			try {
 				final byte[] bytes = downloadOnce(request, expectedCancellationEpoch);
 				originCircuitBreaker.onSuccess(origin);
 				outcomeRecorded = true;
 				return bytes;
 			} catch (IOException exception) {
+				// cancelAll() aborts in-flight calls with IOException("Canceled"); that says nothing about the origin's health
+				if (!isCurrent(request, expectedCancellationEpoch)) {
+					final CancellationException cancellation = new CancellationException("Route asset download generation was cancelled");
+					cancellation.initCause(exception);
+					throw cancellation;
+				}
 				lastFailure = exception;
 				if (isNotFound(exception)) originCircuitBreaker.onNotFound(origin);
 				else originCircuitBreaker.onFailure(origin);
@@ -227,6 +251,7 @@ public final class ClientRouteAssetDownloader {
 				// downloadOnce before an HTTP result exists. Never leave a
 				// half-open probe permanently reserved in that case.
 				if (!outcomeRecorded) originCircuitBreaker.onAbandoned(origin);
+				activeTransfers.decrementAndGet();
 			}
 		}
 		return downloadWithPacketFallback(request, expectedCancellationEpoch, Objects.requireNonNull(lastFailure));
@@ -242,6 +267,7 @@ public final class ClientRouteAssetDownloader {
 			throw new IOException("Route asset packet fallback request failed", exception);
 		}
 		final byte[] bytes;
+		activeTransfers.incrementAndGet();
 		try {
 			bytes = fallback.get(RouteAssetProtocol.PACKET_FALLBACK_EXPIRY_MILLIS, TimeUnit.MILLISECONDS);
 		} catch (InterruptedException exception) {
@@ -255,7 +281,10 @@ public final class ClientRouteAssetDownloader {
 			final Throwable cause = exception.getCause();
 			if (cause instanceof IOException) throw (IOException) cause;
 			throw new IOException("Route asset packet fallback failed", cause);
+		} finally {
+			activeTransfers.decrementAndGet();
 		}
+		receivedBytes.addAndGet(bytes == null ? 0 : bytes.length);
 		checkCurrent(request, expectedCancellationEpoch);
 		if (bytes == null || bytes.length <= 0 || bytes.length > RouteAssetProtocol.MAX_PACKET_FALLBACK_OBJECT_BYTES || bytes.length > request.maximumBytes || request.expectedLength >= 0 && bytes.length != request.expectedLength) throw new IOException("Route asset packet fallback object length is invalid");
 		if (!RouteAssetHash.sha256(bytes).equals(request.expectedHash)) throw new IOException("Route asset packet fallback SHA-256 mismatch");
@@ -476,6 +505,7 @@ public final class ClientRouteAssetDownloader {
 			if (read < 0) break;
 			if (read == 0) continue;
 			total += read;
+			receivedBytes.addAndGet(read);
 			if (total > maximumBytes) throw new IOException("Route asset response exceeds its byte limit");
 			request.budget.consume(read);
 			output.write(buffer, 0, read);
@@ -483,8 +513,12 @@ public final class ClientRouteAssetDownloader {
 		return output.toByteArray();
 	}
 
+	private boolean isCurrent(DownloadRequest request, long expectedCancellationEpoch) {
+		return cancellationEpoch.get() == expectedCancellationEpoch && request.generationCurrent.getAsBoolean() && !Thread.currentThread().isInterrupted();
+	}
+
 	private void checkCurrent(DownloadRequest request, long expectedCancellationEpoch) {
-		if (cancellationEpoch.get() != expectedCancellationEpoch || !request.generationCurrent.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+		if (!isCurrent(request, expectedCancellationEpoch)) {
 			throw new CancellationException("Route asset download generation was cancelled");
 		}
 	}

@@ -121,6 +121,9 @@ public final class ClientRouteAssetManager {
 	private long observedRateWindowStartMillis;
 	private int observedKeysSentInWindow;
 	private Object loadingScreenToken;
+	private final DownloadStallWatchdog downloadWatchdog = new DownloadStallWatchdog();
+	// Generation of a downloader.synchronize() call that has not finished yet, 0 when none
+	private long downloadInFlightGeneration;
 
 	private static final long MAINTENANCE_INTERVAL_MILLIS = 60_000;
 	private static final long DEFAULT_SYNC_TIMEOUT_MILLIS = 30_000;
@@ -199,6 +202,7 @@ public final class ClientRouteAssetManager {
 			return;
 		}
 		diskCacheEpoch = diskCache.advanceSessionEpoch();
+		if (downloader != null) downloader.resetOriginHealth();
 		try {
 			settings = Objects.requireNonNull(settingsSupplier.get(), "settingsSupplier returned null");
 		} catch (RuntimeException exception) {
@@ -308,7 +312,7 @@ public final class ClientRouteAssetManager {
 			currentServerId = UUID.fromString(payload.getServerId()).toString();
 			if (payload.getMode() == RouteAssetNegotiation.Mode.UNCHANGED) {
 				if (!session.beginCacheValidation(generation)) return;
-				syncStartedMillis = clock.getAsLong();
+				markSyncStarted();
 				scheduleUnchangedValidation(generation, diskCacheEpoch, payload, settings, multiplayerAddress, activeManifest);
 				return;
 			}
@@ -318,7 +322,7 @@ public final class ClientRouteAssetManager {
 			}
 			requireCanonicalDocumentPath(payload);
 			if (!session.beginSync(generation, payload.getDocumentHash())) return;
-			syncStartedMillis = clock.getAsLong();
+			markSyncStarted();
 			// Only a cold join (no usable local revision) blocks behind the loading screen; diffs and in-game refreshes download silently
 			loadingScreenAllowed = payload.getMode() == RouteAssetNegotiation.Mode.SNAPSHOT && pendingRefreshRevision.isEmpty();
 			final DocumentRequest request = new DocumentRequest(generation, payload, multiplayerAddress, effectivePublicBaseUrl(payload), activeManifest);
@@ -401,9 +405,13 @@ public final class ClientRouteAssetManager {
 			if (activeManifest != null) session.completeAuthorized(session.getGeneration());
 		}
 		if (session.getState() == ClientRouteAssetSession.State.SYNCING) {
-			final long timeoutMillis = settings == null ? DEFAULT_SYNC_TIMEOUT_MILLIS : settings.getStartupTimeoutMillis();
-			if (nowMillis >= saturatingAdd(syncStartedMillis, timeoutMillis)) {
-				syncFailure = "download took longer than " + timeoutMillis / 1000 + " s; continuing in the background";
+			final long graceMillis = settings == null ? DEFAULT_SYNC_TIMEOUT_MILLIS : settings.getStartupTimeoutMillis();
+			if (downloader != null) downloadWatchdog.sample(nowMillis, downloader.getReceivedBytes(), progress.getCompletedObjects(), downloader.isTransferring());
+			final DownloadStallWatchdog.Verdict verdict = downloadWatchdog.verdict(nowMillis, graceMillis);
+			if (verdict != DownloadStallWatchdog.Verdict.WAIT) {
+				syncFailure = verdict == DownloadStallWatchdog.Verdict.NO_PROGRESS
+						? "no data received in " + graceMillis / 1000 + " s; continuing in the background"
+						: "download stalled for " + DownloadStallWatchdog.STALL_MILLIS / 1000 + " s; continuing in the background";
 				restorePreviousOrFallback(session.getGeneration());
 				closeLoadingScreen();
 			} else if (loadingScreenAllowed && missingAssetsPlanned && loadingScreenToken == null && nowMillis >= saturatingAdd(missingAssetsSinceMillis, RouteAssetProtocol.LOADING_SCREEN_DELAY_MILLIS) && loadingScreenController.canOpen()) {
@@ -482,7 +490,8 @@ public final class ClientRouteAssetManager {
 		final ClientRouteAssetSession.State state = session.getState();
 		if (!available || settings == null || !settings.isEnabled() || connectionNonce != session.getGeneration()) return;
 		if (targetRevision.equals(pendingRefreshRevision) || targetRevision.equals(deferredRefreshRevision) || activeManifest != null && targetRevision.equals(activeManifest.getRevision())) return;
-		if (state == ClientRouteAssetSession.State.NEGOTIATING || state == ClientRouteAssetSession.State.SYNCING) {
+		// A download that fell back to the background keeps running; restarting it would throw away its progress
+		if (state == ClientRouteAssetSession.State.NEGOTIATING || state == ClientRouteAssetSession.State.SYNCING || downloadInFlightGeneration == session.getGeneration()) {
 			deferredRefreshRevision = targetRevision;
 			return;
 		}
@@ -519,6 +528,7 @@ public final class ClientRouteAssetManager {
 		closeLoadingScreen();
 		final String serverId = currentServerId;
 		diskCacheEpoch = diskCache.advanceSessionEpoch();
+		if (downloader != null) downloader.resetOriginHealth();
 		session.disconnect();
 		cancelDocumentWork();
 		resetRouteTextureState(false);
@@ -642,6 +652,7 @@ public final class ClientRouteAssetManager {
 	}
 
 	private void cancelDocumentWork() {
+		downloadInFlightGeneration = 0;
 		if (downloader != null) downloader.cancelAll();
 		try {
 			documentWorkCanceller.run();
@@ -682,6 +693,7 @@ public final class ClientRouteAssetManager {
 
 	private void startDownload(DocumentRequest request, Settings settingsSnapshot) {
 		final long generation = request.getGeneration();
+		downloadInFlightGeneration = generation;
 		downloader.synchronize(
 				request,
 				settingsSnapshot.getResolution(),
@@ -728,6 +740,7 @@ public final class ClientRouteAssetManager {
 	}
 
 	private synchronized void finishDownload(long generation, ClientRouteAssetDownloader.SyncResult result, Throwable throwable) {
+		if (downloadInFlightGeneration == generation) downloadInFlightGeneration = 0;
 		if (!session.isCurrent(generation)) return;
 		if (throwable == null && result != null) {
 			pinnedHashes = result.getActiveHashes();
@@ -749,6 +762,11 @@ public final class ClientRouteAssetManager {
 		startDeferredRefreshIfNeeded();
 	}
 
+	private void markSyncStarted() {
+		syncStartedMillis = clock.getAsLong();
+		downloadWatchdog.start(syncStartedMillis, downloader == null ? 0 : downloader.getReceivedBytes());
+	}
+
 	private void closeLoadingScreen() {
 		if (loadingScreenToken != null) {
 			if (loadingScreenController.isCurrent(loadingScreenToken)) loadingScreenController.close(loadingScreenToken);
@@ -759,6 +777,7 @@ public final class ClientRouteAssetManager {
 	private void resetSyncUi() {
 		progress = Progress.EMPTY;
 		syncStartedMillis = 0;
+		downloadWatchdog.stop();
 		missingAssetsSinceMillis = 0;
 		missingAssetsPlanned = false;
 		loadingScreenAllowed = false;
@@ -803,7 +822,7 @@ public final class ClientRouteAssetManager {
 	}
 
 	private void startDeferredRefreshIfNeeded() {
-		if (deferredRefreshRevision.isEmpty()) return;
+		if (deferredRefreshRevision.isEmpty() || downloadInFlightGeneration == session.getGeneration()) return;
 		final String revision = deferredRefreshRevision;
 		deferredRefreshRevision = "";
 		if (activeManifest == null || !revision.equals(activeManifest.getRevision())) beginIncrementalRefresh(revision);

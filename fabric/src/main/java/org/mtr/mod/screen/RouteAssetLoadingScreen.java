@@ -21,6 +21,7 @@ public final class RouteAssetLoadingScreen extends ScreenExtension {
 	private static final int BAR_TRACK_COLOR = 0xFF353B42;
 	private static final int BAR_FILL_COLOR = 0xFFE7EAED;
 	private static final int TEXT_COLOR = 0xFFB8BEC4;
+	private static final int HINT_COLOR = 0xFF6F777F;
 	private static final long SPEED_SAMPLE_NANOS = 500_000_000L;
 
 	private final Supplier<ClientRouteAssetManager.Progress> progressSupplier;
@@ -49,7 +50,7 @@ public final class RouteAssetLoadingScreen extends ScreenExtension {
 
 		final int barWidth = Math.max(64, Math.min(BAR_MAX_WIDTH, width - 64));
 		final float barX = (width - barWidth) / 2F;
-		final float barY = Math.min(height - 24, logoY + logoSize + 24);
+		final float barY = Math.min(height - 38, logoY + logoSize + 24);
 		final ClientRouteAssetManager.Progress progress = progressSupplier.get();
 		final float fraction = Math.max(0, Math.min(1, progress.getFraction()));
 		guiDrawing.beginDrawingRectangle();
@@ -61,6 +62,7 @@ public final class RouteAssetLoadingScreen extends ScreenExtension {
 		final String speed = bytesPerSecond < 0 ? "--" : formatBytes(bytesPerSecond) + "/s";
 		final String status = String.format("%d / %d  ·  %s  ·  %s", progress.getCompletedObjects(), progress.getTotalObjects(), speed, formatBytes(progress.getDownloadedBytes()));
 		graphicsHolder.drawCenteredText(status, width / 2, (int) (barY + BAR_HEIGHT + 8), TEXT_COLOR);
+		graphicsHolder.drawCenteredText("按 ESC 进入游戏，贴图在后台继续下载", width / 2, (int) (barY + BAR_HEIGHT + 22), HINT_COLOR);
 		super.render(graphicsHolder, mouseX, mouseY, delta);
 	}
 
@@ -93,6 +95,7 @@ public final class RouteAssetLoadingScreen extends ScreenExtension {
 
 	@Override
 	public boolean shouldCloseOnEsc2() {
-		return false;
+		// Leaving only hides the screen; the manager keeps syncing and swaps the textures in when done
+		return true;
 	}
 }
