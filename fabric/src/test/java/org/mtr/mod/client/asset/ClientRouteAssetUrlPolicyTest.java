@@ -116,6 +116,32 @@ public final class ClientRouteAssetUrlPolicyTest {
 		Assertions.assertThrows(IllegalArgumentException.class, () -> policy.resolve("v1/a?query"));
 	}
 
+	@Test
+	public void proxiedPolicyDelegatesDnsAndClientOverrideAllowsHttpMirror() {
+		final ClientRouteAssetProxyResolver.ProxyConfig proxyConfig = new ClientRouteAssetProxyResolver.ProxyConfig(org.mtr.mod.config.RouteTextureProxyMode.SYSTEM_IE, "");
+		final ClientRouteAssetUrlPolicy proxied = new ClientRouteAssetUrlPolicy(
+				"play.example.com",
+				0,
+				"https://fakeip.example.net/assets/",
+				host -> new InetAddress[]{InetAddress.getByName("198.18.0.5")},
+				false,
+				proxyConfig
+		);
+		final ClientRouteAssetUrlPolicy.ResolvedTarget target = proxied.resolve(DOCUMENT);
+		Assertions.assertTrue(target.getAddresses().isEmpty(), "proxied targets must delegate DNS to the HTTP proxy instead of pinning fake-IPs");
+		Assertions.assertEquals(proxyConfig, target.getProxyConfig());
+
+		final ClientRouteAssetUrlPolicy localHttpOverride = new ClientRouteAssetUrlPolicy(
+				"play.example.com",
+				0,
+				"http://192.168.1.50:8080/route-textures",
+				host -> new InetAddress[]{InetAddress.getByName("192.168.1.50")},
+				true,
+				ClientRouteAssetProxyResolver.ProxyConfig.DIRECT
+		);
+		Assertions.assertEquals(URI.create("http://192.168.1.50:8080/route-textures/" + DOCUMENT), localHttpOverride.resolve(DOCUMENT).getUri());
+	}
+
 	private static ClientRouteAssetUrlPolicy policy(String multiplayerAddress, int originPort, String publicBaseUrl) {
 		return new ClientRouteAssetUrlPolicy(multiplayerAddress, originPort, publicBaseUrl, host -> {
 			switch (host) {

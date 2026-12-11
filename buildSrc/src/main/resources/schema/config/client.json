@@ -33,7 +33,11 @@
 		},
 		"routeTextureCacheMiB": {
 			"type": "integer",
-			"default": 2048
+			"default": 512
+		},
+		"routeTextureCacheExpiryDays": {
+			"type": "integer",
+			"default": 3
 		},
 		"routeTextureStartupTimeoutSeconds": {
 			"type": "integer",
@@ -45,6 +49,12 @@
 		},
 		"routeTexturePublicBaseUrlOverride": {
 			"type": "string"
+		},
+		"routeTextureServerSettings": {
+			"type": "array",
+			"items": {
+				"$ref": "routeTextureServerSetting.json"
+			}
 		},
 		"defaultRail3D": {
 			"type": "boolean",

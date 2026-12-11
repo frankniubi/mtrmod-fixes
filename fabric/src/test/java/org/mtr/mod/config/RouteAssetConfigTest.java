@@ -17,12 +17,33 @@ public final class RouteAssetConfigTest {
 		Assertions.assertEquals("route-textures", server.getRouteTextureOutputDirectory());
 		Assertions.assertEquals(RouteAssetServerManager.recommendedGenerationThreads(), server.getRouteTextureGenerationThreads());
 		Assertions.assertEquals(55, server.getRouteTextureGenerationMaxTickMillis());
-		Assertions.assertEquals(32, server.getRouteTextureRetainedRevisions());
-		Assertions.assertEquals(7, server.getRouteTextureStaleAssetDays());
+		Assertions.assertEquals(8, server.getRouteTextureRetainedRevisions());
+		Assertions.assertEquals(3, server.getRouteTextureStaleAssetDays());
 		Assertions.assertTrue(client.getServerRouteTexturesEnabled());
-		Assertions.assertEquals(2048, client.getRouteTextureCacheMiB());
+		Assertions.assertEquals(512, client.getRouteTextureCacheMiB());
+		Assertions.assertEquals(3, client.getRouteTextureCacheExpiryDays());
 		Assertions.assertEquals(30, client.getRouteTextureStartupTimeoutSeconds());
 		Assertions.assertEquals(4, client.getRouteTextureDownloadConcurrency());
+	}
+
+	@Test
+	public void perServerRouteTextureSettingsResolveAndRoundTrip() {
+		final Client client = new Client(new JsonReader(new JsonObject()));
+		client.upsertRouteTextureServerSetting("Play.FrankRail.CN:25565", "https://cdn.frankrail.cn/assets", RouteTextureProxyMode.SYSTEM_IE, "");
+		client.upsertRouteTextureServerSetting("other.example.com", "http://10.0.0.5:8888/mtr/", RouteTextureProxyMode.ALLOW_HTTP_PROXY, "127.0.0.1:7890");
+
+		Assertions.assertEquals("https://cdn.frankrail.cn/assets", client.getEffectiveRouteTexturePublicBaseUrlOverride("play.frankrail.cn"));
+		Assertions.assertEquals(RouteTextureProxyMode.SYSTEM_IE, client.getEffectiveRouteTextureProxyMode("play.frankrail.cn:25565"));
+		Assertions.assertEquals("http://10.0.0.5:8888/mtr/", client.getEffectiveRouteTexturePublicBaseUrlOverride("other.example.com:25565"));
+		Assertions.assertEquals(RouteTextureProxyMode.ALLOW_HTTP_PROXY, client.getEffectiveRouteTextureProxyMode("other.example.com:25565"));
+		Assertions.assertEquals("127.0.0.1:7890", client.getEffectiveRouteTextureProxyAddress("other.example.com"));
+		Assertions.assertEquals(RouteTextureProxyMode.DIRECT, client.getEffectiveRouteTextureProxyMode("unconfigured.example.com"));
+
+		final JsonObject serialized = org.mtr.core.tool.Utilities.getJsonObjectFromData(client);
+		final Client reloaded = new Client(new JsonReader(serialized));
+		Assertions.assertEquals(2, reloaded.getRouteTextureServerSettings().size());
+		Assertions.assertEquals(RouteTextureProxyMode.SYSTEM_IE, reloaded.getEffectiveRouteTextureProxyMode("play.frankrail.cn"));
+		Assertions.assertEquals("127.0.0.1:7890", reloaded.getEffectiveRouteTextureProxyAddress("other.example.com:25565"));
 	}
 
 	@Test
@@ -55,10 +76,12 @@ public final class RouteAssetConfigTest {
 
 		final JsonObject clientJson = new JsonObject();
 		clientJson.addProperty("routeTextureCacheMiB", 1);
+		clientJson.addProperty("routeTextureCacheExpiryDays", 0);
 		clientJson.addProperty("routeTextureStartupTimeoutSeconds", 99);
 		clientJson.addProperty("routeTextureDownloadConcurrency", 0);
 		final Client client = new Client(new JsonReader(clientJson));
 		Assertions.assertEquals(256, client.getRouteTextureCacheMiB());
+		Assertions.assertEquals(1, client.getRouteTextureCacheExpiryDays());
 		Assertions.assertEquals(30, client.getRouteTextureStartupTimeoutSeconds());
 		Assertions.assertEquals(1, client.getRouteTextureDownloadConcurrency());
 	}

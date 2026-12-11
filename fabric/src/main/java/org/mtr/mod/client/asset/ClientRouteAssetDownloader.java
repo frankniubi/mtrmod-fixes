@@ -21,6 +21,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.file.Path;
@@ -129,6 +130,10 @@ public final class ClientRouteAssetDownloader {
 	}
 
 	public CompletableFuture<SyncResult> synchronize(ClientRouteAssetManager.DocumentRequest request, int resolution, String language, long configuredRevisionMaximumBytes, long cacheMaximumBytes, long expectedCacheEpoch, BooleanSupplier generationCurrent, ProgressListener progressListener) {
+		return synchronize(request, resolution, language, configuredRevisionMaximumBytes, cacheMaximumBytes, ClientRouteAssetDiskCache.MAX_UNUSED_AGE_MILLIS, expectedCacheEpoch, generationCurrent, progressListener);
+	}
+
+	public CompletableFuture<SyncResult> synchronize(ClientRouteAssetManager.DocumentRequest request, int resolution, String language, long configuredRevisionMaximumBytes, long cacheMaximumBytes, long cacheMaxUnusedAgeMillis, long expectedCacheEpoch, BooleanSupplier generationCurrent, ProgressListener progressListener) {
 		Objects.requireNonNull(request, "request");
 		Objects.requireNonNull(language, "language");
 		Objects.requireNonNull(generationCurrent, "generationCurrent");
@@ -140,7 +145,7 @@ public final class ClientRouteAssetDownloader {
 		try {
 			task.future = executor.submit(() -> {
 				try {
-					completion.complete(synchronizeNow(request, resolution, language, configuredRevisionMaximumBytes, cacheMaximumBytes, expectedCacheEpoch, generationCurrent, progressListener, expectedCancellationEpoch));
+					completion.complete(synchronizeNow(request, resolution, language, configuredRevisionMaximumBytes, cacheMaximumBytes, cacheMaxUnusedAgeMillis, expectedCacheEpoch, generationCurrent, progressListener, expectedCancellationEpoch));
 				} catch (Throwable throwable) {
 					completion.completeExceptionally(throwable);
 				} finally {
@@ -292,7 +297,7 @@ public final class ClientRouteAssetDownloader {
 		return bytes;
 	}
 
-	private SyncResult synchronizeNow(ClientRouteAssetManager.DocumentRequest request, int resolution, String language, long configuredRevisionMaximumBytes, long cacheMaximumBytes, long expectedCacheEpoch, BooleanSupplier generationCurrent, ProgressListener progressListener, long expectedCancellationEpoch) throws IOException {
+	private SyncResult synchronizeNow(ClientRouteAssetManager.DocumentRequest request, int resolution, String language, long configuredRevisionMaximumBytes, long cacheMaximumBytes, long cacheMaxUnusedAgeMillis, long expectedCacheEpoch, BooleanSupplier generationCurrent, ProgressListener progressListener, long expectedCancellationEpoch) throws IOException {
 		final long revisionMaximumBytes = Math.min(RouteAssetProtocol.MAX_REVISION_DOWNLOAD_BYTES, configuredRevisionMaximumBytes);
 		if (revisionMaximumBytes < 0 || request.getPayload().getDocumentLength() > revisionMaximumBytes) throw new IOException("Route asset revision exceeds its aggregate byte limit");
 		final DownloadBudget budget = new DownloadBudget(revisionMaximumBytes);
@@ -351,7 +356,7 @@ public final class ClientRouteAssetDownloader {
 		final Set<String> previousActivePins = previous == null ? Collections.emptySet() : activeHashes(previous, resolution, language);
 		final Set<String> pins = new HashSet<>(previousActivePins);
 		pins.addAll(activeHashes);
-		final ClientRouteAssetDiskCache.PruneResult pruneResult = diskCache.prune(cacheMaximumBytes, pins, expectedCacheEpoch);
+		final ClientRouteAssetDiskCache.PruneResult pruneResult = diskCache.prune(cacheMaximumBytes, cacheMaxUnusedAgeMillis, pins, expectedCacheEpoch);
 		checkCurrent(documentRequest, expectedCancellationEpoch);
 		if (diskCache.getSessionEpoch() != expectedCacheEpoch) throw new IOException("Route asset cache session changed during synchronization");
 		final Set<String> previousHashes = new HashSet<>();
@@ -615,6 +620,7 @@ public final class ClientRouteAssetDownloader {
 
 	private static final class OkHttpTransport implements Transport {
 		private final Set<Call> activeCalls = ConcurrentHashMap.newKeySet();
+		private final ClientRouteAssetProxyResolver proxyResolver = new ClientRouteAssetProxyResolver();
 		private final OkHttpClient baseClient = new OkHttpClient.Builder()
 				.followRedirects(false)
 				.followSslRedirects(false)
@@ -624,7 +630,12 @@ public final class ClientRouteAssetDownloader {
 
 		@Override
 		public TransportResponse execute(ClientRouteAssetUrlPolicy.ResolvedTarget target) throws IOException {
-			final OkHttpClient client = baseClient.newBuilder().dns(createPinnedDns(target)).build();
+			final Proxy proxy = proxyResolver.resolve(target.getUri(), target.getProxyConfig());
+			final OkHttpClient.Builder clientBuilder = baseClient.newBuilder().proxy(proxy);
+			if (proxy.type() == Proxy.Type.DIRECT && !target.getAddresses().isEmpty()) {
+				clientBuilder.dns(createPinnedDns(target));
+			}
+			final OkHttpClient client = clientBuilder.build();
 			final Request request = new Request.Builder()
 					.url(target.getUri().toString())
 					.header("Accept-Encoding", "identity")

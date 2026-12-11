@@ -22,26 +22,41 @@ public final class ClientRouteAssetUrlPolicy {
 	private final HostResolver resolver;
 	private final ResolvedTarget baseTarget;
 	private final boolean sameHostHttp;
+	private final boolean clientConfiguredOverride;
+	private final ClientRouteAssetProxyResolver.ProxyConfig proxyConfig;
 	private final String multiplayerHost;
 	private final int originPort;
 
 	public ClientRouteAssetUrlPolicy(String multiplayerAddress, int originPort, String publicBaseUrl) {
-		this(multiplayerAddress, originPort, publicBaseUrl, InetAddress::getAllByName);
+		this(multiplayerAddress, originPort, publicBaseUrl, InetAddress::getAllByName, false, ClientRouteAssetProxyResolver.ProxyConfig.DIRECT);
 	}
 
 	public ClientRouteAssetUrlPolicy(String multiplayerAddress, int originPort, String publicBaseUrl, HostResolver resolver) {
+		this(multiplayerAddress, originPort, publicBaseUrl, resolver, false, ClientRouteAssetProxyResolver.ProxyConfig.DIRECT);
+	}
+
+	public ClientRouteAssetUrlPolicy(String multiplayerAddress, int originPort, String publicBaseUrl, boolean clientConfiguredOverride, ClientRouteAssetProxyResolver.ProxyConfig proxyConfig) {
+		this(multiplayerAddress, originPort, publicBaseUrl, InetAddress::getAllByName, clientConfiguredOverride, proxyConfig);
+	}
+
+	public ClientRouteAssetUrlPolicy(String multiplayerAddress, int originPort, String publicBaseUrl, HostResolver resolver, boolean clientConfiguredOverride, ClientRouteAssetProxyResolver.ProxyConfig proxyConfig) {
 		this.resolver = Objects.requireNonNull(resolver, "resolver");
+		this.clientConfiguredOverride = clientConfiguredOverride;
+		this.proxyConfig = proxyConfig == null ? ClientRouteAssetProxyResolver.ProxyConfig.DIRECT : proxyConfig;
 		multiplayerHost = parseMultiplayerHost(multiplayerAddress);
 		final String configuredBase = Objects.requireNonNull(publicBaseUrl, "publicBaseUrl").trim();
+		final boolean delegateDnsToProxy = this.proxyConfig.allowsProxy();
 		if (configuredBase.isEmpty()) {
 			this.originPort = requireOriginPort(originPort);
 			sameHostHttp = true;
-			baseTarget = new ResolvedTarget(createUri("http", multiplayerHost, originPort, RouteAssetProtocol.HTTP_PATH), resolveAddresses(multiplayerHost, false));
+			final URI baseUri = createUri("http", multiplayerHost, originPort, RouteAssetProtocol.HTTP_PATH);
+			baseTarget = new ResolvedTarget(baseUri, delegateDnsToProxy ? Collections.emptyList() : resolveAddresses(multiplayerHost, false), this.proxyConfig);
 		} else {
 			this.originPort = requireOptionalPort(originPort);
 			sameHostHttp = false;
-			final URI baseUri = validatePublicHttps(parseUri(configuredBase), true);
-			baseTarget = new ResolvedTarget(baseUri, resolveAddresses(baseUri.getHost(), true));
+			final URI baseUri = validateCustomBase(parseUri(configuredBase), true);
+			final boolean requirePublic = !clientConfiguredOverride;
+			baseTarget = new ResolvedTarget(baseUri, delegateDnsToProxy ? Collections.emptyList() : resolveAddresses(baseUri.getHost(), requirePublic), this.proxyConfig);
 		}
 	}
 
@@ -50,7 +65,7 @@ public final class ClientRouteAssetUrlPolicy {
 		if (!DOCUMENT_PATH.matcher(path).matches() || path.contains("..")) {
 			throw new IllegalArgumentException("Invalid route asset document path");
 		}
-		return new ResolvedTarget(baseTarget.getUri().resolve(path), baseTarget.getAddresses());
+		return new ResolvedTarget(baseTarget.getUri().resolve(path), baseTarget.getAddresses(), proxyConfig);
 	}
 
 	public Optional<ResolvedTarget> resolveRedirect(ResolvedTarget current, URI redirect, int redirectCount) {
@@ -64,11 +79,16 @@ public final class ClientRouteAssetUrlPolicy {
 				if (!hasCleanAuthority(resolvedRedirect) || !"http".equalsIgnoreCase(resolvedRedirect.getScheme()) || !multiplayerHost.equals(normalizeHost(resolvedRedirect.getHost())) || effectivePort(resolvedRedirect) != originPort) {
 					return Optional.empty();
 				}
-				return Optional.of(new ResolvedTarget(resolvedRedirect, current.getAddresses()));
+				return Optional.of(new ResolvedTarget(resolvedRedirect, current.getAddresses(), proxyConfig));
 			}
-			final URI validated = validatePublicHttps(resolvedRedirect, false);
-			final List<InetAddress> addresses = hasSameAuthority(current.getUri(), validated) ? current.getAddresses() : resolveAddresses(validated.getHost(), true);
-			return Optional.of(new ResolvedTarget(validated, addresses));
+			final URI validated = validateCustomBase(resolvedRedirect, false);
+			final List<InetAddress> addresses;
+			if (proxyConfig.allowsProxy()) {
+				addresses = Collections.emptyList();
+			} else {
+				addresses = hasSameAuthority(current.getUri(), validated) ? current.getAddresses() : resolveAddresses(validated.getHost(), !clientConfiguredOverride);
+			}
+			return Optional.of(new ResolvedTarget(validated, addresses, proxyConfig));
 		} catch (RuntimeException exception) {
 			return Optional.empty();
 		}
@@ -78,9 +98,13 @@ public final class ClientRouteAssetUrlPolicy {
 		return baseTarget.getUri();
 	}
 
-	private URI validatePublicHttps(URI uri, boolean base) {
-		if (!hasCleanAuthority(uri) || !"https".equalsIgnoreCase(uri.getScheme())) {
-			throw new IllegalArgumentException("Custom route asset bases must use HTTPS without credentials");
+	private URI validateCustomBase(URI uri, boolean base) {
+		final String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+		final boolean allowedScheme = "https".equals(scheme) || (clientConfiguredOverride && "http".equals(scheme));
+		if (!hasCleanAuthority(uri) || !allowedScheme) {
+			throw new IllegalArgumentException(clientConfiguredOverride
+					? "Custom route asset bases must use HTTP or HTTPS without credentials"
+					: "Custom route asset bases must use HTTPS without credentials");
 		}
 		final String host = normalizeHost(uri.getHost());
 		if (!base) {
@@ -89,7 +113,7 @@ public final class ClientRouteAssetUrlPolicy {
 		String path = uri.getRawPath();
 		if (path == null || path.isEmpty()) path = "/";
 		if (!path.endsWith("/")) path += '/';
-		return createUri("https", host, uri.getPort(), path);
+		return createUri(scheme, host, uri.getPort(), path);
 	}
 
 	private List<InetAddress> resolveAddresses(String host, boolean requirePublic) {
@@ -206,10 +230,12 @@ public final class ClientRouteAssetUrlPolicy {
 	public static final class ResolvedTarget {
 		private final URI uri;
 		private final List<InetAddress> addresses;
+		private final ClientRouteAssetProxyResolver.ProxyConfig proxyConfig;
 
-		private ResolvedTarget(URI uri, List<InetAddress> addresses) {
+		private ResolvedTarget(URI uri, List<InetAddress> addresses, ClientRouteAssetProxyResolver.ProxyConfig proxyConfig) {
 			this.uri = Objects.requireNonNull(uri, "uri");
 			this.addresses = Collections.unmodifiableList(new ArrayList<>(Objects.requireNonNull(addresses, "addresses")));
+			this.proxyConfig = proxyConfig == null ? ClientRouteAssetProxyResolver.ProxyConfig.DIRECT : proxyConfig;
 		}
 
 		public URI getUri() {
@@ -220,17 +246,21 @@ public final class ClientRouteAssetUrlPolicy {
 			return addresses;
 		}
 
+		public ClientRouteAssetProxyResolver.ProxyConfig getProxyConfig() {
+			return proxyConfig;
+		}
+
 		@Override
 		public boolean equals(Object object) {
 			if (this == object) return true;
 			if (!(object instanceof ResolvedTarget)) return false;
 			final ResolvedTarget that = (ResolvedTarget) object;
-			return uri.equals(that.uri) && addresses.equals(that.addresses);
+			return uri.equals(that.uri) && addresses.equals(that.addresses) && proxyConfig.equals(that.proxyConfig);
 		}
 
 		@Override
 		public int hashCode() {
-			return Objects.hash(uri, addresses);
+			return Objects.hash(uri, addresses, proxyConfig);
 		}
 	}
 }

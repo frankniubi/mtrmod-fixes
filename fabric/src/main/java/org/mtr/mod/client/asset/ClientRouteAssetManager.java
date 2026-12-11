@@ -69,7 +69,7 @@ public final class ClientRouteAssetManager {
 
 	private final ClientRouteAssetDiskCache diskCache;
 	private final LongSupplier clock;
-	private final Supplier<Settings> settingsSupplier;
+	private final Function<String, Settings> settingsForServer;
 	private final Consumer<RouteAssetHello> helloSender;
 	private final Consumer<DocumentRequest> documentRequestHandler;
 	private final Runnable documentWorkCanceller;
@@ -151,9 +151,13 @@ public final class ClientRouteAssetManager {
 	}
 
 	public ClientRouteAssetManager(ClientRouteAssetDiskCache diskCache, LongSupplier clock, Supplier<Settings> settingsSupplier, Consumer<RouteAssetHello> helloSender, Consumer<DocumentRequest> documentRequestHandler, Runnable documentWorkCanceller, Executor maintenanceExecutor, Executor metadataExecutor, Executor clientExecutor) {
+		this(diskCache, clock, ignoredAddress -> Objects.requireNonNull(settingsSupplier, "settingsSupplier").get(), helloSender, documentRequestHandler, documentWorkCanceller, maintenanceExecutor, metadataExecutor, clientExecutor);
+	}
+
+	ClientRouteAssetManager(ClientRouteAssetDiskCache diskCache, LongSupplier clock, Function<String, Settings> settingsForServer, Consumer<RouteAssetHello> helloSender, Consumer<DocumentRequest> documentRequestHandler, Runnable documentWorkCanceller, Executor maintenanceExecutor, Executor metadataExecutor, Executor clientExecutor) {
 		this.diskCache = Objects.requireNonNull(diskCache, "diskCache");
 		this.clock = Objects.requireNonNull(clock, "clock");
-		this.settingsSupplier = Objects.requireNonNull(settingsSupplier, "settingsSupplier");
+		this.settingsForServer = Objects.requireNonNull(settingsForServer, "settingsForServer");
 		this.helloSender = Objects.requireNonNull(helloSender, "helloSender");
 		this.documentRequestHandler = Objects.requireNonNull(documentRequestHandler, "documentRequestHandler");
 		this.documentWorkCanceller = Objects.requireNonNull(documentWorkCanceller, "documentWorkCanceller");
@@ -167,7 +171,7 @@ public final class ClientRouteAssetManager {
 	private ClientRouteAssetManager(LongSupplier clock, Runnable documentWorkCanceller, Executor maintenanceExecutor) {
 		diskCache = null;
 		this.clock = Objects.requireNonNull(clock, "clock");
-		settingsSupplier = () -> null;
+		settingsForServer = ignoredAddress -> null;
 		helloSender = hello -> { };
 		documentRequestHandler = request -> { };
 		this.documentWorkCanceller = Objects.requireNonNull(documentWorkCanceller, "documentWorkCanceller");
@@ -204,7 +208,7 @@ public final class ClientRouteAssetManager {
 		diskCacheEpoch = diskCache.advanceSessionEpoch();
 		if (downloader != null) downloader.resetOriginHealth();
 		try {
-			settings = Objects.requireNonNull(settingsSupplier.get(), "settingsSupplier returned null");
+			settings = Objects.requireNonNull(settingsForServer.apply(this.multiplayerAddress), "settingsForServer returned null");
 		} catch (RuntimeException exception) {
 			settings = null;
 			final long generation = session.join(true, false, clock.getAsLong());
@@ -325,7 +329,9 @@ public final class ClientRouteAssetManager {
 			markSyncStarted();
 			// Only a cold join (no usable local revision) blocks behind the loading screen; diffs and in-game refreshes download silently
 			loadingScreenAllowed = payload.getMode() == RouteAssetNegotiation.Mode.SNAPSHOT && pendingRefreshRevision.isEmpty();
-			final DocumentRequest request = new DocumentRequest(generation, payload, multiplayerAddress, effectivePublicBaseUrl(payload), activeManifest);
+			final boolean clientOverrideUrl = settings != null && !settings.getPublicBaseUrlOverride().isEmpty();
+			final ClientRouteAssetProxyResolver.ProxyConfig proxyConfig = settings == null ? ClientRouteAssetProxyResolver.ProxyConfig.DIRECT : settings.getProxyConfig();
+			final DocumentRequest request = new DocumentRequest(generation, payload, multiplayerAddress, effectivePublicBaseUrl(payload), clientOverrideUrl, proxyConfig, activeManifest);
 			if (downloader == null) {
 				scheduleAssociation(generation, multiplayerAddress, currentServerId);
 				documentRequestHandler.accept(request);
@@ -354,7 +360,7 @@ public final class ClientRouteAssetManager {
 				final Set<String> pins = manifest == null ? Collections.emptySet() : hashes(manifest, settingsSnapshot.getResolution(), settingsSnapshot.getLanguage());
 				if (finishCacheValidation(generation, valid, payload.getServerId(), pins, manifest) && valid) {
 					try {
-						diskCache.prune(settingsSnapshot.getMaximumCacheBytes(), pins, expectedCacheEpoch);
+						diskCache.prune(settingsSnapshot.getMaximumCacheBytes(), settingsSnapshot.getMaxCacheUnusedAgeMillis(), pins, expectedCacheEpoch);
 					} catch (IOException | RuntimeException ignored) {
 					}
 				}
@@ -423,13 +429,14 @@ public final class ClientRouteAssetManager {
 		if (available && settings != null && session.getState() == ClientRouteAssetSession.State.READY && nowMillis >= nextMaintenanceMillis && maintenanceQueued.compareAndSet(false, true)) {
 			final long generation = session.getGeneration();
 			final long maximumBytes = settings.getMaximumCacheBytes();
+			final long maxUnusedAgeMillis = settings.getMaxCacheUnusedAgeMillis();
 			final Set<String> pins = pinnedHashes;
 			final long expectedCacheEpoch = diskCacheEpoch;
 			nextMaintenanceMillis = nowMillis + MAINTENANCE_INTERVAL_MILLIS;
 			try {
 				maintenanceExecutor.execute(() -> {
 					try {
-						if (isReady(generation)) diskCache.prune(maximumBytes, pins, expectedCacheEpoch);
+						if (isReady(generation)) diskCache.prune(maximumBytes, maxUnusedAgeMillis, pins, expectedCacheEpoch);
 					} catch (IOException | RuntimeException ignored) {
 					} finally {
 						maintenanceQueued.set(false);
@@ -478,6 +485,15 @@ public final class ClientRouteAssetManager {
 	public synchronized void onVariantChanged() {
 		if (session.getState() == ClientRouteAssetSession.State.DISCONNECTED) return;
 		onJoin(multiplayerAddress);
+	}
+
+	public synchronized void onServerSettingsChanged() {
+		if (session.getState() == ClientRouteAssetSession.State.DISCONNECTED || multiplayerAddress.isEmpty()) return;
+		onJoin(multiplayerAddress);
+	}
+
+	public synchronized String getMultiplayerAddress() {
+		return multiplayerAddress;
 	}
 
 	public synchronized void onResourcesReloaded() {
@@ -700,6 +716,7 @@ public final class ClientRouteAssetManager {
 				settingsSnapshot.getLanguage(),
 				settingsSnapshot.getMaximumRevisionDownloadBytes(),
 				settingsSnapshot.getMaximumCacheBytes(),
+				settingsSnapshot.getMaxCacheUnusedAgeMillis(),
 				diskCacheEpoch,
 				() -> isCurrent(generation),
 				new ClientRouteAssetDownloader.ProgressListener() {
@@ -1052,15 +1069,20 @@ public final class ClientRouteAssetManager {
 				},
 				ClientRouteAssetResourceFingerprint::get,
 				System::currentTimeMillis,
-				ignoredFingerprint -> new Settings(
+				(ignoredFingerprint, serverAddress) -> new Settings(
 						Config.getClient().getServerRouteTexturesEnabled(),
 						Config.getClient().getDynamicTextureResolution(),
 						routeAssetLanguage(Config.getClient().getLanguageDisplay()),
 						ClientRouteAssetResourceFingerprint.get(),
 						RouteAssetProtocol.MAX_REVISION_DOWNLOAD_BYTES,
 						(long) Config.getClient().getRouteTextureCacheMiB() * 1024 * 1024,
+						(long) Config.getClient().getRouteTextureCacheExpiryDays() * 24L * 60 * 60 * 1000,
 						(long) Config.getClient().getRouteTextureStartupTimeoutSeconds() * 1000,
-						Config.getClient().getRouteTexturePublicBaseUrlOverride()
+						Config.getClient().getEffectiveRouteTexturePublicBaseUrlOverride(serverAddress),
+						new ClientRouteAssetProxyResolver.ProxyConfig(
+								Config.getClient().getEffectiveRouteTextureProxyMode(serverAddress),
+								Config.getClient().getEffectiveRouteTextureProxyAddress(serverAddress)
+						)
 				),
 				hello -> InitClient.REGISTRY_CLIENT.sendPacketToServer(new PacketRouteAssetHello(hello)),
 				request -> { },
@@ -1104,13 +1126,17 @@ public final class ClientRouteAssetManager {
 	}
 
 	static ClientRouteAssetManager createResilient(IoSupplier<ClientRouteAssetDiskCache> cacheLoader, IoSupplier<String> fingerprintLoader, LongSupplier clock, Function<String, Settings> settingsFactory, Consumer<RouteAssetHello> helloSender, Consumer<DocumentRequest> documentRequestHandler, Runnable documentWorkCanceller, Executor maintenanceExecutor, Executor metadataExecutor, Executor clientExecutor) {
+		return createResilient(cacheLoader, fingerprintLoader, clock, (fingerprint, ignoredServer) -> settingsFactory.apply(fingerprint), helloSender, documentRequestHandler, documentWorkCanceller, maintenanceExecutor, metadataExecutor, clientExecutor);
+	}
+
+	static ClientRouteAssetManager createResilient(IoSupplier<ClientRouteAssetDiskCache> cacheLoader, IoSupplier<String> fingerprintLoader, LongSupplier clock, java.util.function.BiFunction<String, String, Settings> settingsFactory, Consumer<RouteAssetHello> helloSender, Consumer<DocumentRequest> documentRequestHandler, Runnable documentWorkCanceller, Executor maintenanceExecutor, Executor metadataExecutor, Executor clientExecutor) {
 		try {
 			final ClientRouteAssetDiskCache cache = Objects.requireNonNull(cacheLoader.get(), "cacheLoader returned null");
 			final String fingerprint = RouteAssetHash.requireValid(fingerprintLoader.get());
 			return new ClientRouteAssetManager(
 					cache,
 					clock,
-					() -> settingsFactory.apply(fingerprint),
+					serverAddress -> settingsFactory.apply(fingerprint, serverAddress),
 					helloSender,
 					documentRequestHandler,
 					documentWorkCanceller,
@@ -1192,8 +1218,10 @@ public final class ClientRouteAssetManager {
 		private final String resourceFingerprint;
 		private final long maximumRevisionDownloadBytes;
 		private final long maximumCacheBytes;
+		private final long maxCacheUnusedAgeMillis;
 		private final long startupTimeoutMillis;
 		private final String publicBaseUrlOverride;
+		private final ClientRouteAssetProxyResolver.ProxyConfig proxyConfig;
 
 		public Settings(boolean enabled, int resolution, String language, String resourceFingerprint, long maximumRevisionDownloadBytes) {
 			this(enabled, resolution, language, resourceFingerprint, maximumRevisionDownloadBytes, Long.MAX_VALUE, DEFAULT_SYNC_TIMEOUT_MILLIS);
@@ -1208,6 +1236,10 @@ public final class ClientRouteAssetManager {
 		}
 
 		public Settings(boolean enabled, int resolution, String language, String resourceFingerprint, long maximumRevisionDownloadBytes, long maximumCacheBytes, long startupTimeoutMillis, String publicBaseUrlOverride) {
+			this(enabled, resolution, language, resourceFingerprint, maximumRevisionDownloadBytes, maximumCacheBytes, ClientRouteAssetDiskCache.MAX_UNUSED_AGE_MILLIS, startupTimeoutMillis, publicBaseUrlOverride, ClientRouteAssetProxyResolver.ProxyConfig.DIRECT);
+		}
+
+		public Settings(boolean enabled, int resolution, String language, String resourceFingerprint, long maximumRevisionDownloadBytes, long maximumCacheBytes, long maxCacheUnusedAgeMillis, long startupTimeoutMillis, String publicBaseUrlOverride, ClientRouteAssetProxyResolver.ProxyConfig proxyConfig) {
 			if (resolution < 0 || resolution > 8 || maximumRevisionDownloadBytes < 0 || maximumRevisionDownloadBytes > RouteAssetProtocol.MAX_REVISION_DOWNLOAD_BYTES || maximumCacheBytes < 0) {
 				throw new IllegalArgumentException("Invalid client route asset settings");
 			}
@@ -1226,8 +1258,10 @@ public final class ClientRouteAssetManager {
 			this.resourceFingerprint = RouteAssetHash.requireValid(resourceFingerprint);
 			this.maximumRevisionDownloadBytes = maximumRevisionDownloadBytes;
 			this.maximumCacheBytes = maximumCacheBytes;
+			this.maxCacheUnusedAgeMillis = maxCacheUnusedAgeMillis < 0 ? ClientRouteAssetDiskCache.MAX_UNUSED_AGE_MILLIS : maxCacheUnusedAgeMillis;
 			this.startupTimeoutMillis = startupTimeoutMillis;
 			this.publicBaseUrlOverride = Objects.requireNonNull(publicBaseUrlOverride, "publicBaseUrlOverride").trim();
+			this.proxyConfig = proxyConfig == null ? ClientRouteAssetProxyResolver.ProxyConfig.DIRECT : proxyConfig;
 		}
 
 		public boolean isEnabled() { return enabled; }
@@ -1236,8 +1270,10 @@ public final class ClientRouteAssetManager {
 		public String getResourceFingerprint() { return resourceFingerprint; }
 		public long getMaximumRevisionDownloadBytes() { return maximumRevisionDownloadBytes; }
 		public long getMaximumCacheBytes() { return maximumCacheBytes; }
+		public long getMaxCacheUnusedAgeMillis() { return maxCacheUnusedAgeMillis; }
 		public long getStartupTimeoutMillis() { return startupTimeoutMillis; }
 		public String getPublicBaseUrlOverride() { return publicBaseUrlOverride; }
+		public ClientRouteAssetProxyResolver.ProxyConfig getProxyConfig() { return proxyConfig; }
 	}
 
 	public static final class Progress {
@@ -1505,26 +1541,31 @@ public final class ClientRouteAssetManager {
 		private final PacketRouteAssetManifest.ManifestPayload payload;
 		private final String multiplayerAddress;
 		private final String publicBaseUrl;
+		private final boolean clientConfiguredOverride;
+		private final ClientRouteAssetProxyResolver.ProxyConfig proxyConfig;
 		@Nullable
 		private final RouteAssetManifest parentHint;
 		private ClientRouteAssetUrlPolicy urlPolicy;
 		private ClientRouteAssetUrlPolicy.ResolvedTarget documentTarget;
 
 		private DocumentRequest(long generation, PacketRouteAssetManifest.ManifestPayload payload, String multiplayerAddress) {
-			this(generation, payload, multiplayerAddress, payload.getPublicBaseUrl(), null);
+			this(generation, payload, multiplayerAddress, payload.getPublicBaseUrl(), false, ClientRouteAssetProxyResolver.ProxyConfig.DIRECT, null);
 		}
 
-		private DocumentRequest(long generation, PacketRouteAssetManifest.ManifestPayload payload, String multiplayerAddress, String publicBaseUrl, @Nullable RouteAssetManifest parentHint) {
+		private DocumentRequest(long generation, PacketRouteAssetManifest.ManifestPayload payload, String multiplayerAddress, String publicBaseUrl, boolean clientConfiguredOverride, ClientRouteAssetProxyResolver.ProxyConfig proxyConfig, @Nullable RouteAssetManifest parentHint) {
 			this.generation = generation;
 			this.payload = payload;
 			this.multiplayerAddress = multiplayerAddress;
 			this.publicBaseUrl = publicBaseUrl;
+			this.clientConfiguredOverride = clientConfiguredOverride;
+			this.proxyConfig = proxyConfig == null ? ClientRouteAssetProxyResolver.ProxyConfig.DIRECT : proxyConfig;
 			this.parentHint = parentHint;
 		}
 
 		public long getGeneration() { return generation; }
 		public PacketRouteAssetManifest.ManifestPayload getPayload() { return payload; }
 		public String getMultiplayerAddress() { return multiplayerAddress; }
+		public ClientRouteAssetProxyResolver.ProxyConfig getProxyConfig() { return proxyConfig; }
 		/**
 		 * The manifest already in memory; the downloader uses it as the diff parent when the revisions match instead of re-reading it from disk.
 		 */
@@ -1539,7 +1580,7 @@ public final class ClientRouteAssetManager {
 
 		private ClientRouteAssetUrlPolicy.ResolvedTarget resolveDocumentTarget() {
 			if (documentTarget == null) {
-				urlPolicy = new ClientRouteAssetUrlPolicy(multiplayerAddress, payload.getOriginPort(), publicBaseUrl);
+				urlPolicy = new ClientRouteAssetUrlPolicy(multiplayerAddress, payload.getOriginPort(), publicBaseUrl, clientConfiguredOverride, proxyConfig);
 				documentTarget = urlPolicy.resolve(payload.getDocumentPath());
 			}
 			return documentTarget;

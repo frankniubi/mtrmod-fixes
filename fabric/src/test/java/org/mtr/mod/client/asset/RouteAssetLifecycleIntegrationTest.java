@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class RouteAssetLifecycleIntegrationTest {
@@ -425,13 +426,55 @@ public final class RouteAssetLifecycleIntegrationTest {
 		Assertions.assertEquals(ClientRouteAssetSession.State.LOCAL_FALLBACK, manager.getState());
 		Assertions.assertEquals(0, screens.opens, "the loading screen remains gated on a missing-object plan");
 		Assertions.assertEquals(ClientRouteAssetManager.Status.Kind.LOCAL_FALLBACK, statuses.get(statuses.size() - 1).getKind());
-		Assertions.assertTrue(statuses.get(statuses.size() - 1).getReason().contains("longer than 30 s"));
+		Assertions.assertTrue(statuses.get(statuses.size() - 1).getReason().contains("no data received in 30 s"));
 		Assertions.assertTrue(statuses.get(statuses.size() - 1).toChatMessage().contains("本地渲染"));
 		releaseDocument.countDown();
 		awaitState(manager, ClientRouteAssetSession.State.READY);
 		manager.tick(40_001);
 		Assertions.assertEquals(ClientRouteAssetManager.Status.Kind.READY, statuses.get(statuses.size() - 1).getKind(), "a background completion after fail-open is reported too");
 		Assertions.assertTrue(statuses.get(statuses.size() - 1).toLogLine().contains("origin=http://127.0.0.1:"));
+	}
+
+	@Test
+	public void revisionNoticeWaitsForTheBackgroundDownloadInsteadOfRestartingIt() throws Exception {
+		final String hash = RouteAssetHash.sha256(PNG);
+		final RouteAssetManifest manifest = RouteAssetManifest.builder().put(key(44, 2, "NORMAL"), hash, "background").build();
+		final byte[] document = RouteAssetManifestCodec.encode(manifest);
+		final CountDownLatch releasePng = new CountDownLatch(1);
+		final AtomicInteger pngRequests = new AtomicInteger();
+		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext(routePath(documentPath(document)), exchange -> respond(exchange, document));
+		server.createContext(routePath(pngPath(hash)), exchange -> {
+			pngRequests.incrementAndGet();
+			try {
+				releasePng.await(10, TimeUnit.SECONDS);
+				respond(exchange, PNG);
+			} catch (InterruptedException exception) {
+				Thread.currentThread().interrupt();
+				exchange.close();
+			}
+		});
+		server.start();
+		final AtomicLong clock = new AtomicLong(5_000);
+		final List<org.mtr.mod.route.RouteAssetHello> hellos = new ArrayList<>();
+		final ClientRouteAssetManager manager = manager(cache(), clock, hellos);
+		final String serverId = UUID.randomUUID().toString();
+		manager.onJoin("127.0.0.1");
+		manager.handleManifest(payload(RouteAssetNegotiation.Mode.SNAPSHOT, serverId, manifest.getRevision(), document, hellos.get(0).getRequestNonce()));
+		awaitProgress(manager, 1);
+		manager.tick(clock.addAndGet(1_000));
+		manager.tick(clock.addAndGet(30_000));
+		Assertions.assertEquals(ClientRouteAssetSession.State.LOCAL_FALLBACK, manager.getState(), "a PNG request hung for longer than the stall window falls back");
+
+		manager.handleRefresh("c".repeat(64), manager.getGeneration());
+		Assertions.assertEquals(1, hellos.size(), "the refresh must wait instead of cancelling the half-finished download");
+		Assertions.assertEquals(ClientRouteAssetSession.State.LOCAL_FALLBACK, manager.getState());
+
+		releasePng.countDown();
+		awaitState(manager, ClientRouteAssetSession.State.NEGOTIATING);
+		Assertions.assertEquals(1, pngRequests.get(), "the PNG was downloaded once, not restarted");
+		Assertions.assertTrue(managerCacheManifest(manager, serverId).isPresent(), "the background download committed before the deferred refresh started");
+		Assertions.assertEquals(2, hellos.size(), "the deferred refresh starts once the background download finishes");
 	}
 
 	@Test
@@ -526,10 +569,10 @@ public final class RouteAssetLifecycleIntegrationTest {
 	}
 
 	@Test
-	public void loadingScreenIsNonPausingAndEscapeCannotDismissIt() {
+	public void loadingScreenIsNonPausingAndEscapeMovesTheDownloadToTheBackground() {
 		final RouteAssetLoadingScreen screen = new RouteAssetLoadingScreen(() -> ClientRouteAssetManager.Progress.empty());
 		Assertions.assertFalse(screen.isPauseScreen2());
-		Assertions.assertFalse(screen.shouldCloseOnEsc2());
+		Assertions.assertTrue(screen.shouldCloseOnEsc2());
 	}
 
 	private ClientRouteAssetManager manager(ClientRouteAssetDiskCache cache, AtomicLong clock, List<org.mtr.mod.route.RouteAssetHello> hellos) {

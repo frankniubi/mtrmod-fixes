@@ -4,6 +4,11 @@ import org.mtr.core.serializer.ReaderBase;
 import org.mtr.core.tool.Utilities;
 import org.mtr.mod.Keys;
 import org.mtr.mod.generated.config.ClientSchema;
+import org.mtr.mod.route.RouteAssetProtocol;
+
+import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class Client extends ClientSchema {
 
@@ -43,6 +48,10 @@ public final class Client extends ClientSchema {
 		return Utilities.clamp((int) routeTextureCacheMiB, 256, 8192);
 	}
 
+	public int getRouteTextureCacheExpiryDays() {
+		return Utilities.clamp((int) routeTextureCacheExpiryDays, 1, 30);
+	}
+
 	public int getRouteTextureStartupTimeoutSeconds() {
 		return Utilities.clamp((int) routeTextureStartupTimeoutSeconds, 1, 30);
 	}
@@ -56,6 +65,94 @@ public final class Client extends ClientSchema {
 	 */
 	public String getRouteTexturePublicBaseUrlOverride() {
 		return routeTexturePublicBaseUrlOverride.trim();
+	}
+
+	public List<RouteTextureServerSetting> getRouteTextureServerSettings() {
+		final List<RouteTextureServerSetting> result = new ArrayList<>(routeTextureServerSettings.size());
+		for (final RouteTextureServerSetting setting : routeTextureServerSettings) {
+			if (setting != null && !setting.getServerAddress().isEmpty()) {
+				result.add(new RouteTextureServerSetting(
+						setting.getServerAddress(),
+						setting.getPublicBaseUrlOverride(),
+						setting.getHttpProxyMode(),
+						setting.getHttpProxyAddress()
+				));
+			}
+		}
+		return result;
+	}
+
+	public void setRouteTextureServerSettings(List<RouteTextureServerSetting> settings) {
+		routeTextureServerSettings.clear();
+		if (settings == null) return;
+		for (final RouteTextureServerSetting setting : settings) {
+			if (setting == null) continue;
+			final String normalized = setting.getServerAddress();
+			if (normalized.isEmpty()) continue;
+			upsertRouteTextureServerSetting(normalized, setting.getPublicBaseUrlOverride(), setting.getHttpProxyMode(), setting.getHttpProxyAddress());
+		}
+	}
+
+	public void upsertRouteTextureServerSetting(String serverAddress, String publicBaseUrlOverride, RouteTextureProxyMode httpProxyMode, String httpProxyAddress) {
+		final String normalized = RouteTextureServerSetting.normalizeServerAddress(serverAddress);
+		if (normalized.isEmpty()) return;
+		for (final RouteTextureServerSetting existing : routeTextureServerSettings) {
+			if (existing != null && normalized.equals(existing.getServerAddress())) {
+				existing.setPublicBaseUrlOverride(publicBaseUrlOverride);
+				existing.setHttpProxyMode(httpProxyMode);
+				existing.setHttpProxyAddress(httpProxyAddress);
+				return;
+			}
+		}
+		routeTextureServerSettings.add(new RouteTextureServerSetting(normalized, publicBaseUrlOverride, httpProxyMode, httpProxyAddress));
+	}
+
+	public boolean removeRouteTextureServerSetting(String serverAddress) {
+		final String normalized = RouteTextureServerSetting.normalizeServerAddress(serverAddress);
+		if (normalized.isEmpty()) return false;
+		return routeTextureServerSettings.removeIf(existing -> existing != null && normalized.equals(existing.getServerAddress()));
+	}
+
+	@Nullable
+	public RouteTextureServerSetting findRouteTextureServerSetting(String serverAddress) {
+		final String normalized = RouteTextureServerSetting.normalizeServerAddress(serverAddress);
+		if (normalized.isEmpty()) return null;
+		for (final RouteTextureServerSetting setting : routeTextureServerSettings) {
+			if (setting != null && normalized.equals(setting.getServerAddress())) {
+				return setting;
+			}
+		}
+		final String withoutDefaultPort = RouteTextureServerSetting.stripDefaultPort(normalized);
+		for (final RouteTextureServerSetting setting : routeTextureServerSettings) {
+			if (setting != null && withoutDefaultPort.equals(RouteTextureServerSetting.stripDefaultPort(setting.getServerAddress()))) {
+				return setting;
+			}
+		}
+		final String hostOnly = RouteTextureServerSetting.extractHost(normalized);
+		for (final RouteTextureServerSetting setting : routeTextureServerSettings) {
+			if (setting != null && hostOnly.equals(setting.getServerAddress())) {
+				return setting;
+			}
+		}
+		return null;
+	}
+
+	public String getEffectiveRouteTexturePublicBaseUrlOverride(String serverAddress) {
+		final RouteTextureServerSetting perServer = findRouteTextureServerSetting(serverAddress);
+		if (perServer != null && !perServer.getPublicBaseUrlOverride().isEmpty()) {
+			return perServer.getPublicBaseUrlOverride();
+		}
+		return getRouteTexturePublicBaseUrlOverride();
+	}
+
+	public RouteTextureProxyMode getEffectiveRouteTextureProxyMode(String serverAddress) {
+		final RouteTextureServerSetting perServer = findRouteTextureServerSetting(serverAddress);
+		return perServer == null ? RouteTextureProxyMode.DIRECT : perServer.getHttpProxyMode();
+	}
+
+	public String getEffectiveRouteTextureProxyAddress(String serverAddress) {
+		final RouteTextureServerSetting perServer = findRouteTextureServerSetting(serverAddress);
+		return perServer == null ? "" : perServer.getHttpProxyAddress();
 	}
 
 	public double getVehicleOscillationMultiplier() {
