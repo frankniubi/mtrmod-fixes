@@ -11,8 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Same Minecraft versions as upstream MTR (Minecraft-Transit-Railway/.github/workflows/build.yml); each builds Fabric and Forge.
-        minecraft: [ 1.16.5, 1.17.1, 1.18.2, 1.19.2, 1.19.4, 1.20.1, 1.20.4 ]
+        minecraft: [ 1.20.1 ]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -38,17 +37,11 @@ jobs:
       - name: Build Angular
         run: npm run build --prefix website
       - name: Setup Fabric files
-        if: ${{ matrix.minecraft != '1.20.4' }}
         run: ./gradlew fabric:setupFiles -PminecraftVersion="${{ matrix.minecraft }}" -PcrowdinApiKey="${{ secrets.CROWDIN_API_KEY }}" -PpatreonApiKey="${{ secrets.PATREON_API_KEY }}"
-      - name: Setup Fabric files
-        if: ${{ matrix.minecraft == '1.20.4' }}
-        run: ./gradlew fabric:setupFiles -PminecraftVersion="${{ matrix.minecraft }}" -PcrowdinApiKey="${{ secrets.CROWDIN_API_KEY }}" -PpatreonApiKey="${{ secrets.PATREON_API_KEY }}" -PgeminiApiKey="${{ secrets.GEMINI_API_KEY }}"
-      - name: Setup Forge files
-        run: ./gradlew forge:setupFiles -PminecraftVersion="${{ matrix.minecraft }}"
-      - name: Build ${{ matrix.minecraft }}
-        run: ./gradlew build -PminecraftVersion="${{ matrix.minecraft }}"
-      - name: Build ${{ matrix.minecraft }} (server)
-        run: ./gradlew build -PminecraftVersion="${{ matrix.minecraft }}" -PexcludeAssets=true
+      - name: Build Fabric ${{ matrix.minecraft }}
+        run: ./gradlew :fabric:build -PminecraftVersion="${{ matrix.minecraft }}"
+      - name: Build Fabric ${{ matrix.minecraft }} (server)
+        run: ./gradlew :fabric:build -PminecraftVersion="${{ matrix.minecraft }}" -PexcludeAssets=true
       - name: Upload test reports
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
@@ -59,7 +52,7 @@ jobs:
       - name: Capture release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Fabric and Forge ${{ matrix.minecraft }}
+          name: Fabric ${{ matrix.minecraft }}
           path: build/release/
           if-no-files-found: error
 
@@ -73,7 +66,7 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: Fabric and Forge *
+          pattern: Fabric *
           path: release
           merge-multiple: true
       - name: Checksums
