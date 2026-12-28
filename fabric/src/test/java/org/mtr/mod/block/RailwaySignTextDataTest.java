@@ -24,6 +24,24 @@ public final class RailwaySignTextDataTest {
 	}
 
 	@Test
+	public void stationSlotsKeepOnlyAKnownLogo() {
+		final RailwaySignTextData data = new RailwaySignTextData(3);
+		final String[] signIds = {RailwaySignTextData.STATION_SIGN_ID, RailwaySignTextData.STATION_FLIPPED_SIGN_ID, "line"};
+		Assertions.assertTrue(data.replace(signIds, new String[]{"frank_rail", "unknown", "liyv_rail"}));
+		Assertions.assertArrayEquals(new String[]{"frank_rail", "", ""}, data.getTexts());
+
+		final CompoundTag compoundTag = new CompoundTag();
+		data.write(compoundTag);
+		final RailwaySignTextData loaded = new RailwaySignTextData(3);
+		loaded.read(compoundTag, signIds);
+		Assertions.assertEquals(RailwaySignLogo.FRANK_RAIL, RailwaySignLogo.fromId(loaded.getText(0)));
+		Assertions.assertEquals(RailwaySignLogo.MTR, RailwaySignLogo.fromId(loaded.getText(1)), "signs without a logo show the MTR logo");
+
+		Assertions.assertTrue(RailwaySignTextData.canKeepText(RailwaySignTextData.STATION_SIGN_ID, RailwaySignTextData.STATION_FLIPPED_SIGN_ID));
+		Assertions.assertFalse(RailwaySignTextData.canKeepText(RailwaySignTextData.STATION_SIGN_ID, RailwaySignTextData.FREE_TEXT_SIGN_ID));
+	}
+
+	@Test
 	public void persistsUnicodeAndLoadsOldNbtAsEmpty() {
 		final String[] signIds = {RailwaySignTextData.FREE_TEXT_SIGN_ID, RailwaySignTextData.FREE_TEXT_FLIPPED_SIGN_ID};
 		final RailwaySignTextData oldData = new RailwaySignTextData(2);

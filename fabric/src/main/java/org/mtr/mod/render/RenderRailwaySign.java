@@ -16,13 +16,13 @@ import org.mtr.mod.InitClient;
 import org.mtr.mod.block.BlockRailwaySign;
 import org.mtr.mod.block.BlockStationNameBase;
 import org.mtr.mod.block.IBlock;
+import org.mtr.mod.block.RailwaySignLogo;
 import org.mtr.mod.block.RailwaySignTextData;
 import org.mtr.mod.client.CustomResourceLoader;
 import org.mtr.mod.client.DynamicTextureCache;
 import org.mtr.mod.client.IDrawing;
 import org.mtr.mod.client.MinecraftClientData;
 import org.mtr.mod.data.IGui;
-import org.mtr.mod.generated.lang.TranslationProvider;
 import org.mtr.mod.resource.SignResource;
 import org.mtr.mod.screen.EditStationScreen;
 
@@ -136,7 +136,7 @@ public class RenderRailwaySign<T extends BlockRailwaySign.BlockEntity> extends B
 		final boolean isExit = signId.equals("exit_letter") || signId.equals("exit_letter_flipped");
 		final boolean isLine = signId.equals("line") || signId.equals("line_flipped");
 		final boolean isPlatform = signId.equals("platform") || signId.equals("platform_flipped");
-		final boolean isStation = signId.equals("station") || signId.equals("station_flipped");
+		final boolean isStation = RailwaySignTextData.isStation(signId);
 		final boolean isFreeText = RailwaySignTextData.isFreeText(signId);
 
 		if (isFreeText) {
@@ -266,7 +266,8 @@ public class RenderRailwaySign<T extends BlockRailwaySign.BlockEntity> extends B
 				});
 			}
 		} else {
-			drawTexture.drawTexture(sign.getTexture(), x + margin, y + margin, signSize, flipTexture);
+			final RailwaySignLogo logo = isStation ? RailwaySignLogo.fromId(customText) : RailwaySignLogo.MTR;
+			drawTexture.drawTexture(logo == RailwaySignLogo.MTR ? sign.getTexture() : logo.getTexture(), x + margin, y + margin, signSize, flipTexture);
 
 			if (hasCustomText) {
 				final float fixedMargin = size * (1 - BlockRailwaySign.SMALL_SIGN_PERCENTAGE) / 2;
@@ -274,23 +275,24 @@ public class RenderRailwaySign<T extends BlockRailwaySign.BlockEntity> extends B
 				final float maxWidth = Math.max(0, (flipCustomText ? maxWidthLeft : maxWidthRight) * size - fixedMargin * (isSmall ? 1 : 2));
 				final float start = flipCustomText ? x - (isSmall ? 0 : fixedMargin) : x + size + (isSmall ? 0 : fixedMargin);
 				if (storedMatrixTransformations == null) {
-					IDrawing.drawStringWithFont(graphicsHolder, isExit || isLine ? "..." : sign.getCustomText().getString(), flipCustomText ? HorizontalAlignment.RIGHT : HorizontalAlignment.LEFT, VerticalAlignment.TOP, start, y + fixedMargin, maxWidth, size - fixedMargin * 2, 0.01F, ARGB_WHITE, false, GraphicsHolder.getDefaultLight(), null);
+					// The sign being edited shows its station names; the list of signs to choose from has no text and keeps the generic label
+					final String stationNames = isStation && customText != null ? getStationNames(selectedIds) : "";
+					IDrawing.drawStringWithFont(graphicsHolder, isExit || isLine ? "..." : stationNames.isEmpty() ? sign.getCustomText().getString() : stationNames, flipCustomText ? HorizontalAlignment.RIGHT : HorizontalAlignment.LEFT, VerticalAlignment.TOP, start, y + fixedMargin, maxWidth, size - fixedMargin * 2, 0.01F, ARGB_WHITE, false, GraphicsHolder.getDefaultLight(), null);
 				} else {
-					final String signText;
-					if (isStation) {
-						signText = IGui.mergeStations(selectedIds.longStream()
-								.filter(MinecraftClientData.getInstance().stationIdMap::containsKey)
-								.sorted()
-								.mapToObj(stationId -> IGui.insertTranslation(TranslationProvider.GUI_MTR_STATION_CJK, TranslationProvider.GUI_MTR_STATION, 1, MinecraftClientData.getInstance().stationIdMap.get(stationId).getName()))
-								.collect(Collectors.toList())
-						);
-					} else {
-						signText = sign.getCustomText().getString();
-					}
+					final String signText = isStation ? getStationNames(selectedIds) : sign.getCustomText().getString();
 					renderCustomText(signText, storedMatrixTransformations, facing, size, start, flipCustomText, maxWidth, backgroundColor);
 				}
 			}
 		}
+	}
+
+	private static String getStationNames(LongAVLTreeSet selectedIds) {
+		return IGui.mergeStations(selectedIds.longStream()
+				.filter(MinecraftClientData.getInstance().stationIdMap::containsKey)
+				.sorted()
+				.mapToObj(stationId -> MinecraftClientData.getInstance().stationIdMap.get(stationId).getName())
+				.collect(Collectors.toList())
+		);
 	}
 
 	private static void renderCustomText(String signText, StoredMatrixTransformations storedMatrixTransformations, Direction facing, float size, float start, boolean flipCustomText, float maxWidth, int backgroundColor) {

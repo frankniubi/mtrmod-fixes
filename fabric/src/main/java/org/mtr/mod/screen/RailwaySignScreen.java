@@ -12,6 +12,7 @@ import org.mtr.mapping.tool.TextCase;
 import org.mtr.mod.InitClient;
 import org.mtr.mod.block.BlockRailwaySign;
 import org.mtr.mod.block.BlockRouteSignBase;
+import org.mtr.mod.block.RailwaySignLogo;
 import org.mtr.mod.block.RailwaySignTextData;
 import org.mtr.mod.client.CustomResourceLoader;
 import org.mtr.mod.client.IDrawing;
@@ -50,9 +51,11 @@ public class RailwaySignScreen extends ScreenExtension implements IGui {
 	private final TexturedButtonWidgetExtension buttonPrevPage;
 	private final TexturedButtonWidgetExtension buttonNextPage;
 	private final TextFieldWidgetExtension textFieldCustomText;
+	private final ButtonWidgetExtension[] buttonsLogo;
 
 	private static final int SIGN_SIZE = 32;
 	private static final int SIGN_BUTTON_SIZE = 16;
+	private static final int MAX_LOGO_BUTTON_WIDTH = 100;
 	private static final int BUTTON_Y_START = SIGN_SIZE + SQUARE_SIZE + SQUARE_SIZE / 2;
 
 	public RailwaySignScreen(BlockPos signPos) {
@@ -141,6 +144,18 @@ public class RailwaySignScreen extends ScreenExtension implements IGui {
 				customTexts[editingIndex] = RailwaySignTextData.sanitize(text);
 			}
 		});
+
+		buttonsLogo = new ButtonWidgetExtension[RailwaySignLogo.values().length];
+		for (int i = 0; i < buttonsLogo.length; i++) {
+			final RailwaySignLogo logo = RailwaySignLogo.values()[i];
+			// The spaces make room for the logo drawn at the left of the button
+			buttonsLogo[i] = new ButtonWidgetExtension(0, 0, 0, SQUARE_SIZE, TextHelper.literal("    " + logo.displayName), button -> {
+				if (isEditingStation()) {
+					customTexts[editingIndex] = logo.id;
+					updateLogoButtons();
+				}
+			});
+		}
 	}
 
 	@Override
@@ -182,8 +197,18 @@ public class RailwaySignScreen extends ScreenExtension implements IGui {
 		textFieldCustomText.visible = false;
 		addChild(new ClickableWidget(textFieldCustomText));
 
+		final int logoButtonWidth = Math.min(MAX_LOGO_BUTTON_WIDTH, (width - SQUARE_SIZE * 2) / buttonsLogo.length);
+		for (int i = 0; i < buttonsLogo.length; i++) {
+			IDrawing.setPositionAndWidth(buttonsLogo[i], (width - logoButtonWidth * buttonsLogo.length) / 2 + logoButtonWidth * i, height - SQUARE_SIZE * 4, logoButtonWidth);
+			buttonsLogo[i].visible = false;
+			addChild(new ClickableWidget(buttonsLogo[i]));
+		}
+
 		if (!isRailwaySign) {
 			MinecraftClient.getInstance().openScreen(new Screen(new DashboardListSelectorScreen(this::onClose2, platformsForList, selectedIds, true, false, null)));
+		} else if (editingIndex >= 0) {
+			// Back from a list, for example after choosing the station: keep editing the same slot
+			edit(editingIndex);
 		}
 	}
 
@@ -222,6 +247,17 @@ public class RailwaySignScreen extends ScreenExtension implements IGui {
 			}, false);
 
 			graphicsHolder.drawCenteredText(String.format("%s/%s", page + 1, totalPages), (width - PANEL_WIDTH - SQUARE_SIZE * 4) / 2 + PANEL_WIDTH + SQUARE_SIZE * 2, height - SQUARE_SIZE * 2 + TEXT_PADDING, ARGB_WHITE);
+
+			if (isEditingStation()) {
+				for (int i = 0; i < buttonsLogo.length; i++) {
+					final int logoX = buttonsLogo[i].getX2() + (SQUARE_SIZE - SIGN_BUTTON_SIZE) / 2;
+					final int logoY = buttonsLogo[i].getY2() + (SQUARE_SIZE - SIGN_BUTTON_SIZE) / 2;
+					final GuiDrawing guiDrawing = new GuiDrawing(graphicsHolder);
+					guiDrawing.beginDrawingTexture(RailwaySignLogo.values()[i].getTexture());
+					guiDrawing.drawTexture(logoX, logoY, logoX + SIGN_BUTTON_SIZE, logoY + SIGN_BUTTON_SIZE, 0, 0, 1, 1);
+					guiDrawing.finishDrawingTexture();
+				}
+			}
 		}
 	}
 
@@ -256,8 +292,11 @@ public class RailwaySignScreen extends ScreenExtension implements IGui {
 		for (ButtonWidgetExtension button : buttonsSelection) {
 			button.visible = false;
 		}
-		textFieldCustomText.visible = false;
+		buttonClear.visible = false;
+		buttonPrevPage.visible = false;
+		buttonNextPage.visible = false;
 		editingIndex = -1;
+		updateCustomTextField();
 	}
 
 	private int loopSigns(LoopSignsCallback loopSignsCallback, boolean ignorePage) {
@@ -326,10 +365,10 @@ public class RailwaySignScreen extends ScreenExtension implements IGui {
 
 	private void setNewSignId(@Nullable String newSignId) {
 		if (editingIndex >= 0 && editingIndex < signIds.length) {
-			signIds[editingIndex] = newSignId;
-			if (!RailwaySignTextData.isFreeText(newSignId)) {
+			if (!RailwaySignTextData.canKeepText(signIds[editingIndex], newSignId)) {
 				customTexts[editingIndex] = "";
 			}
+			signIds[editingIndex] = newSignId;
 			updateCustomTextField();
 			final boolean isExitLetter = newSignId != null && (newSignId.equals("exit_letter") || newSignId.equals("exit_letter_flipped"));
 			final boolean isPlatform = newSignId != null && (newSignId.equals("platform") || newSignId.equals("platform_flipped"));
@@ -346,6 +385,19 @@ public class RailwaySignScreen extends ScreenExtension implements IGui {
 		textFieldCustomText.visible = visible;
 		if (visible) {
 			textFieldCustomText.setText2(customTexts[editingIndex]);
+		}
+		updateLogoButtons();
+	}
+
+	private boolean isEditingStation() {
+		return editingIndex >= 0 && editingIndex < signIds.length && RailwaySignTextData.isStation(signIds[editingIndex]);
+	}
+
+	private void updateLogoButtons() {
+		final boolean visible = isEditingStation();
+		for (int i = 0; i < buttonsLogo.length; i++) {
+			buttonsLogo[i].visible = visible;
+			buttonsLogo[i].active = visible && RailwaySignLogo.fromId(customTexts[editingIndex]) != RailwaySignLogo.values()[i];
 		}
 	}
 

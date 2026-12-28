@@ -9,6 +9,8 @@ public final class RailwaySignTextData {
 
 	public static final String FREE_TEXT_SIGN_ID = "free_text";
 	public static final String FREE_TEXT_FLIPPED_SIGN_ID = "free_text_flipped";
+	public static final String STATION_SIGN_ID = "station";
+	public static final String STATION_FLIPPED_SIGN_ID = "station_flipped";
 	public static final int MAX_TEXT_LENGTH = 1024;
 	private static final String KEY_CUSTOM_TEXT = "custom_text_";
 
@@ -25,7 +27,7 @@ public final class RailwaySignTextData {
 		}
 		final String[] newTexts = new String[texts.length];
 		for (int i = 0; i < newTexts.length; i++) {
-			newTexts[i] = isFreeText(signIds[i]) ? sanitize(compoundTag.getString(KEY_CUSTOM_TEXT + i)) : "";
+			newTexts[i] = sanitizeForSign(signIds[i], compoundTag.getString(KEY_CUSTOM_TEXT + i));
 		}
 		System.arraycopy(newTexts, 0, texts, 0, texts.length);
 	}
@@ -42,7 +44,7 @@ public final class RailwaySignTextData {
 		}
 		final String[] sanitizedTexts = new String[texts.length];
 		for (int i = 0; i < sanitizedTexts.length; i++) {
-			sanitizedTexts[i] = isFreeText(signIds[i]) ? sanitize(newTexts[i]) : "";
+			sanitizedTexts[i] = sanitizeForSign(signIds[i], newTexts[i]);
 		}
 		System.arraycopy(sanitizedTexts, 0, texts, 0, texts.length);
 		return true;
@@ -55,8 +57,8 @@ public final class RailwaySignTextData {
 	}
 
 	public void onSignChanged(int index, @Nullable String signId) {
-		if (index >= 0 && index < texts.length && !isFreeText(signId)) {
-			texts[index] = "";
+		if (index >= 0 && index < texts.length) {
+			texts[index] = sanitizeForSign(signId, texts[index]);
 		}
 	}
 
@@ -70,6 +72,28 @@ public final class RailwaySignTextData {
 
 	public static boolean isFreeText(@Nullable String signId) {
 		return FREE_TEXT_SIGN_ID.equals(signId) || FREE_TEXT_FLIPPED_SIGN_ID.equals(signId);
+	}
+
+	/**
+	 * Station slots store the id of their {@link RailwaySignLogo} as text.
+	 */
+	public static boolean isStation(@Nullable String signId) {
+		return STATION_SIGN_ID.equals(signId) || STATION_FLIPPED_SIGN_ID.equals(signId);
+	}
+
+	/**
+	 * Whether a slot's text still means the same after its sign is replaced, for example when only the alignment changes.
+	 */
+	public static boolean canKeepText(@Nullable String oldSignId, @Nullable String newSignId) {
+		return isFreeText(oldSignId) && isFreeText(newSignId) || isStation(oldSignId) && isStation(newSignId);
+	}
+
+	private static String sanitizeForSign(@Nullable String signId, @Nullable String text) {
+		if (isFreeText(signId)) {
+			return sanitize(text);
+		} else {
+			return isStation(signId) ? RailwaySignLogo.fromId(text).id : "";
+		}
 	}
 
 	public static String sanitize(@Nullable String text) {
