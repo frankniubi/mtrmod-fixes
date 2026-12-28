@@ -5,6 +5,7 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.mtr.core.Main;
+import org.mtr.core.data.Data;
 import org.mtr.core.data.Position;
 import org.mtr.core.operation.DepotOperationByName;
 import org.mtr.core.operation.SetTime;
@@ -12,12 +13,14 @@ import org.mtr.core.serializer.SerializedDataBase;
 import org.mtr.core.servlet.OperationProcessor;
 import org.mtr.core.servlet.QueueObject;
 import org.mtr.core.servlet.Webserver;
+import org.mtr.core.simulation.Simulator;
 import org.mtr.core.tool.Utilities;
 import org.mtr.libraries.com.google.gson.JsonElement;
 import org.mtr.libraries.com.google.gson.JsonParser;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectAVLTreeMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectImmutableList;
 import org.mtr.libraries.org.eclipse.jetty.servlet.ServletHolder;
 import org.mtr.mapping.holder.*;
 import org.mtr.mapping.mapper.GameRule;
@@ -28,6 +31,7 @@ import org.mtr.mapping.registry.CommandBuilder;
 import org.mtr.mapping.registry.Registry;
 import org.mtr.mapping.tool.DummyClass;
 import org.mtr.mixin.PlayerTeleportationStateAccessor;
+import org.mtr.mod.announcement.AnnouncementManager;
 import org.mtr.mod.config.Config;
 import org.mtr.mod.data.ArrivalsCacheServer;
 import org.mtr.mod.data.DestinationSignArrivalsServerCache;
@@ -35,6 +39,7 @@ import org.mtr.mod.data.PersistentStateData;
 import org.mtr.mod.data.RailActionModule;
 import org.mtr.mod.generated.lang.TranslationProvider;
 import org.mtr.mod.packet.*;
+import org.mtr.mod.servlet.AnnouncementAdminServlet;
 import org.mtr.mod.servlet.MinecraftOperationProcessor;
 import org.mtr.mod.servlet.RequestHelper;
 import org.mtr.mod.servlet.RouteAssetServlet;
@@ -46,21 +51,27 @@ import javax.annotation.Nullable;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Field;
 import java.net.HttpURLConnection;
 import java.net.ServerSocket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 public final class Init implements Utilities {
 
 	private static Main main;
 	private static int serverPort;
 	private static RouteAssetServerManager routeAssetServerManager;
+	private static AnnouncementManager announcementManager;
 	private static Runnable sendWorldTimeUpdate;
 	private static boolean canSendWorldTimeUpdate = true;
 	private static boolean isDedicatedServer = true;
@@ -95,6 +106,8 @@ public final class Init implements Utilities {
 		// Register packets
 		REGISTRY.setupPackets(new Identifier(MOD_ID, "packet"));
 		REGISTRY.registerPacket(PacketAddBalance.class, PacketAddBalance::new);
+		REGISTRY.registerPacket(PacketAnnouncement.class, PacketAnnouncement::new);
+		REGISTRY.registerPacket(PacketAnnouncementClip.class, PacketAnnouncementClip::new);
 		REGISTRY.registerPacket(PacketBlockRails.class, PacketBlockRails::new);
 		REGISTRY.registerPacket(PacketBroadcastRailActions.class, PacketBroadcastRailActions::new);
 		REGISTRY.registerPacket(PacketCheckRouteIdHasDisabledAnnouncements.class, PacketCheckRouteIdHasDisabledAnnouncements::new);
@@ -115,6 +128,7 @@ public final class Init implements Utilities {
 		REGISTRY.registerPacket(PacketOpenPIDSConfigScreen.class, PacketOpenPIDSConfigScreen::new);
 		REGISTRY.registerPacket(PacketOpenTicketMachineScreen.class, PacketOpenTicketMachineScreen::new);
 		REGISTRY.registerPacket(PacketPressLiftButton.class, PacketPressLiftButton::new);
+		REGISTRY.registerPacket(PacketRequestAnnouncement.class, PacketRequestAnnouncement::new);
 		REGISTRY.registerPacket(PacketRequestData.class, PacketRequestData::new);
 		REGISTRY.registerPacket(PacketRequestInterchangeData.class, PacketRequestInterchangeData::new);
 		REGISTRY.registerPacket(PacketRouteAssetHello.class, PacketRouteAssetHello::new);
@@ -244,6 +258,17 @@ public final class Init implements Utilities {
 					LOGGER.error("Unable to initialize server route texture assets", exception);
 				}
 			}
+			try {
+				announcementManager = new AnnouncementManager(minecraftServer.getRunDirectory().toPath().resolve("config/mtr-announcements.json"), mtrRoot.resolve("announcements"), new AnnouncementManager.DataReader() {
+					@Override
+					public <T> CompletableFuture<List<T>> read(Function<Data, T> function) {
+						return readData(function);
+					}
+				});
+			} catch (Exception exception) {
+				announcementManager = null;
+				LOGGER.error("Unable to load the announcement settings", exception);
+			}
 			main = new Main(mtrRoot, serverPort, Config.getServer().getUseThreadedSimulation(), Config.getServer().getUseThreadedFileLoading(), Init::setupWebserver, WORLD_ID_LIST.toArray(new String[0]));
 			if (routeAssetServerManager != null) {
 				if (serverPort >= 0) {
@@ -291,6 +316,10 @@ public final class Init implements Utilities {
 			if (routeAssetServerManager != null) {
 				routeAssetServerManager.close();
 				routeAssetServerManager = null;
+			}
+			if (announcementManager != null) {
+				announcementManager.close();
+				announcementManager = null;
 			}
 			if (main != null) {
 				main.stop();
@@ -348,12 +377,20 @@ public final class Init implements Utilities {
 			}
 		});
 
-		REGISTRY.eventRegistry.registerPlayerJoin((minecraftServer, serverPlayerEntity) -> updatePlayer(serverPlayerEntity, false));
+		REGISTRY.eventRegistry.registerPlayerJoin((minecraftServer, serverPlayerEntity) -> {
+			updatePlayer(serverPlayerEntity, false);
+			if (announcementManager != null) {
+				announcementManager.onPlayerJoin(serverPlayerEntity);
+			}
+		});
 		REGISTRY.eventRegistry.registerPlayerDisconnect((minecraftServer, serverPlayerEntity) -> {
 			RIDING_PLAYERS.remove(serverPlayerEntity.getUuid());
 			PacketFetchDestinationSignArrivals.onPlayerDisconnect(serverPlayerEntity.getUuid());
 			if (routeAssetServerManager != null) {
 				routeAssetServerManager.onPlayerDisconnect(serverPlayerEntity.getUuid());
+			}
+			if (announcementManager != null) {
+				announcementManager.onPlayerDisconnect(serverPlayerEntity.getUuid());
 			}
 		});
 
@@ -387,6 +424,50 @@ public final class Init implements Utilities {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Runs something with the transport data of a world, on the thread that owns the data.
+	 */
+	public static void runWithSimulator(World world, Consumer<Simulator> consumer) {
+		final List<Simulator> simulators = getSimulators();
+		final int index = WORLD_ID_LIST.indexOf(getWorldId(world));
+		if (index >= 0 && index < simulators.size()) {
+			final Simulator simulator = simulators.get(index);
+			simulator.run(() -> consumer.accept(simulator));
+		}
+	}
+
+	private static <T> CompletableFuture<List<T>> readData(Function<Data, T> function) {
+		final List<CompletableFuture<T>> futures = getSimulators().stream().map(simulator -> {
+			final CompletableFuture<T> future = new CompletableFuture<>();
+			simulator.run(() -> {
+				try {
+					future.complete(function.apply(simulator));
+				} catch (Exception e) {
+					future.completeExceptionally(e);
+				}
+			});
+			return future;
+		}).collect(Collectors.toList());
+		return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).thenApply(ignored -> futures.stream().map(CompletableFuture::join).collect(Collectors.toList()));
+	}
+
+	/**
+	 * Transport Simulation Core only gives them to its own servlets.
+	 */
+	@SuppressWarnings("unchecked")
+	private static List<Simulator> getSimulators() {
+		if (main != null) {
+			try {
+				final Field field = Main.class.getDeclaredField("simulators");
+				field.setAccessible(true);
+				return (ObjectImmutableList<Simulator>) field.get(main);
+			} catch (ReflectiveOperationException e) {
+				LOGGER.error("Unable to read transport data", e);
+			}
+		}
+		return new ObjectArrayList<>();
 	}
 
 	public static BlockPos positionToBlockPos(Position position) {
@@ -473,9 +554,17 @@ public final class Init implements Utilities {
 		return routeAssetServerManager;
 	}
 
+	@Nullable
+	public static AnnouncementManager getAnnouncementManager() {
+		return announcementManager;
+	}
+
 	private static void setupWebserver(Webserver webserver) {
 		if (routeAssetServerManager != null) {
 			webserver.addServlet(new ServletHolder(new RouteAssetServlet(routeAssetServerManager.getRepository().getCas(), RouteAssetProtocol.RENDERER_VERSION)), RouteAssetProtocol.HTTP_PATH + "*");
+		}
+		if (announcementManager != null) {
+			new AnnouncementAdminServlet(announcementManager, webserver);
 		}
 		if (webserverSetup != null) {
 			webserverSetup.accept(webserver);

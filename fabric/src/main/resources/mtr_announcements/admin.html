@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>报站管理</title>
+<style>
+:root {
+	--board: #101214;
+	--board-line: #2b3034;
+	--paper: #f3f1ea;
+	--card: #fffefa;
+	--ink: #1b1e20;
+	--muted: #6b7074;
+	--rule: #d9d5c9;
+	--line: #b3224a;
+	--tile: #ffd400;
+	--ok: #1d7a4b;
+	--bad: #b3261e;
+	--latin: "Gill Sans", "Gill Sans MT", "Frutiger", "Myriad Pro", "Trebuchet MS";
+	--cjk: "PingFang SC", "HarmonyOS Sans SC", "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 220px; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.6 var(--latin), var(--cjk); }
+button, input, select, textarea { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+/* The board: what passengers get */
+.board { position: sticky; top: 0; z-index: 5; background: var(--board); color: #fff; border-bottom: 6px solid var(--line); }
+.board-inner { max-width: 1080px; margin: 0 auto; padding: 14px 24px 16px; }
+.board-top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.tile { display: inline-grid; place-items: center; min-width: 34px; height: 34px; padding: 0 8px; background: var(--tile); color: #000; font-weight: 700; font-size: 18px; }
+.board h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: .06em; }
+.board-actions { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+.sample { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.sample input[type=search] { width: 230px; background: #1b1f22; border: 1px solid var(--board-line); padding: 6px 10px; }
+.sample label { display: flex; gap: 6px; align-items: center; color: #c9ced1; }
+.display { margin-top: 12px; min-height: 58px; padding: 10px 14px; background: #060708; border: 1px solid var(--board-line); }
+.display p { margin: 0; font-size: 17px; line-height: 1.55; color: var(--tile); }
+.display p + p { border-top: 1px dashed #25292c; margin-top: 4px; padding-top: 4px; }
+.display small { color: #7f878c; margin-right: 10px; font-size: 13px; }
+.stations { position: relative; }
+.stations ul { position: absolute; top: 100%; left: 0; width: 320px; max-height: 280px; overflow: auto; margin: 4px 0 0; padding: 0; list-style: none; background: #1b1f22; border: 1px solid var(--board-line); }
+.stations button { width: 100%; text-align: left; padding: 7px 12px; background: none; border: 0; cursor: pointer; }
+.stations button:hover, .stations button:focus { background: var(--line); outline: 0; }
+
+/* The line: one stop for each group of settings */
+main { max-width: 1080px; margin: 0 auto; padding: 34px 24px 120px; }
+.stop { position: relative; padding: 0 0 46px 46px; }
+.stop::before { content: ""; position: absolute; left: 11px; top: 14px; bottom: -14px; width: 8px; background: var(--line); }
+.stop:last-of-type::before { display: none; }
+.stop::after { content: ""; position: absolute; left: 3px; top: 4px; width: 24px; height: 24px; border: 5px solid var(--ink); border-radius: 50%; background: #fff; }
+.stop h2 { margin: 0 0 4px; font-size: 22px; font-weight: 600; letter-spacing: .04em; }
+.stop > p { margin: 0 0 18px; color: var(--muted); max-width: 46em; }
+
+.card { background: var(--card); border: 1px solid var(--rule); padding: 18px 20px 20px; margin-bottom: 14px; }
+.card-head { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+.card-head input[type=text] { font-size: 17px; font-weight: 600; border-color: transparent; background: transparent; padding-left: 0; max-width: 220px; }
+.card-head input[type=text]:hover, .card-head input[type=text]:focus { border-color: var(--rule); padding-left: 10px; background: #fff; }
+.card-head .spacer { flex: 1; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px 18px; }
+.wide { grid-column: 1 / -1; }
+.field { display: block; }
+.field > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.field em { font-style: normal; color: #979b9e; }
+input[type=text], input[type=password], input[type=number], input[type=search], select, textarea { width: 100%; border: 1px solid var(--rule); border-radius: 0; background: #fff; padding: 7px 10px; }
+.board input { color: #fff; }
+textarea { resize: vertical; min-height: 40px; line-height: 1.6; }
+.code { font-family: "Cascadia Code", Consolas, Menlo, monospace; font-size: 13px; }
+:is(input, select, textarea, button):focus-visible { outline: 3px solid var(--tile); outline-offset: 0; }
+input[type=range] { width: 100%; accent-color: var(--line); }
+input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--line); }
+.switch { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+
+.button { border: 1px solid var(--ink); background: transparent; padding: 6px 16px; cursor: pointer; white-space: nowrap; }
+.button:hover { background: var(--ink); color: #fff; }
+.button.primary { background: var(--tile); border-color: var(--tile); color: #000; font-weight: 600; }
+.button.primary:hover { background: #fff; border-color: #fff; color: #000; }
+.board .button { border-color: #596167; }
+.button.quiet { border-color: transparent; color: var(--muted); padding: 6px 8px; }
+.button.quiet:hover { background: none; color: var(--bad); }
+.button:disabled { opacity: .45; cursor: default; }
+
+.names { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+.names button { border: 1px solid var(--rule); background: var(--card); padding: 2px 9px; font-size: 13px; cursor: pointer; }
+.names button:hover { background: var(--tile); border-color: var(--tile); }
+.note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+.problems { margin: 0; padding: 0; list-style: none; font-size: 14px; color: var(--bad); }
+.facts { display: flex; gap: 34px; flex-wrap: wrap; margin-bottom: 14px; }
+.facts div { font-size: 13px; color: var(--muted); }
+.facts b { display: block; font-size: 26px; line-height: 1.2; font-weight: 600; color: var(--ink); }
+
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: min(620px, 92vw); padding: 12px 20px; background: var(--ok); color: #fff; white-space: pre-line; z-index: 9; }
+.toast.bad { background: var(--bad); }
+
+.login { min-height: 100vh; display: grid; place-items: center; background: var(--board); color: #fff; }
+.login form { width: min(380px, 90vw); border-left: 8px solid var(--line); padding: 6px 0 6px 26px; }
+.login h1 { font-size: 26px; font-weight: 600; margin: 12px 0 20px; }
+.login input { background: #1b1f22; border-color: var(--board-line); color: #fff; margin-bottom: 14px; padding: 10px 12px; }
+@media (max-width: 640px) {
+	html { scroll-padding-top: 0; }
+	.board { position: static; }
+	.stop { padding-left: 34px; }
+	.card-head { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="login" id="login" hidden>
+	<form>
+		<span class="tile">A</span>
+		<h1>报站管理</h1>
+		<input type="password" id="login-password" placeholder="密码" autocomplete="current-password" aria-label="密码" required>
+		<button class="button primary">进入</button>
+	</form>
+</div>
+
+<div id="app" hidden>
+	<header class="board">
+		<div class="board-inner">
+			<div class="board-top">
+				<span class="tile">A</span>
+				<h1>报站管理</h1>
+				<div class="board-actions">
+					<span id="unsaved" hidden>有未保存的修改</span>
+					<button class="button primary" id="save">保存</button>
+					<button class="button" id="logout">退出</button>
+				</div>
+			</div>
+			<div class="sample">
+				<div class="stations">
+					<input type="search" id="station-search" placeholder="搜索车站试听" aria-label="搜索车站试听" autocomplete="off">
+					<ul id="station-list" hidden></ul>
+				</div>
+				<label><input type="checkbox" id="terminus"> 作为终点站</label>
+			</div>
+			<div class="display" id="display" aria-live="polite"></div>
+		</div>
+	</header>
+
+	<main>
+		<section class="stop">
+			<h2>报站语音</h2>
+			<p>按顺序播报每一种语言。乘客可以在自己的游戏设置里开启语音，开启后就会听到。</p>
+			<div class="names" id="voice-names"></div>
+			<div id="segments"></div>
+			<button class="button" id="add-segment">添加语言</button>
+			<div class="card" style="margin-top:18px">
+				<div class="grid">
+					<label class="switch wide"><input type="checkbox" data-path="voice.enabled"> 播放报站语音</label>
+					<label class="field"><span>最多播报几条换乘线路</span><input type="number" min="1" max="20" data-path="voice.maxLines"></label>
+					<label class="field"><span>两种语言之间停顿（毫秒）</span><input type="number" min="0" max="5000" step="100" data-path="voice.gapMillis"></label>
+					<label class="field"><span>每天最多合成多少字 <em>0 为不限</em></span><input type="number" min="0" step="1000" data-path="voice.dailyCharacters"></label>
+					<label class="field wide"><span>读音修正 <em>每行一条，写成“原文=读法”</em></span><textarea rows="2" data-path="voice.replacements"></textarea></label>
+				</div>
+			</div>
+		</section>
+
+		<section class="stop">
+			<h2>报站提示</h2>
+			<p>显示在聊天栏里的文字。留空的内容不会显示。</p>
+			<div class="names" id="chat-names"></div>
+			<div class="card">
+				<div class="grid">
+					<label class="switch wide"><input type="checkbox" data-path="chat.enabled"> 显示报站提示</label>
+					<label class="field wide"><span>下一站</span><textarea rows="2" data-path="chat.next"></textarea></label>
+					<label class="field wide"><span>终点站 <em>留空则与下一站相同</em></span><textarea rows="2" data-path="chat.terminus"></textarea></label>
+					<label class="field wide"><span>每条换乘线路</span><textarea rows="1" data-path="chat.interchange"></textarea></label>
+					<label class="field wide"><span>可步行换乘的附近车站</span><textarea rows="2" data-path="chat.nearby"></textarea></label>
+					<label class="field wide"><span>列车改为其他线路继续运行</span><textarea rows="2" data-path="chat.through"></textarea></label>
+				</div>
+			</div>
+		</section>
+
+		<section class="stop">
+			<h2>语音服务</h2>
+			<p>为播报提供声音的服务。可以添加多个，再为每种语言选择其中一个。</p>
+			<div id="services"></div>
+			<button class="button" id="add-service">添加服务</button>
+			<div class="card" style="margin-top:18px">
+				<div class="facts">
+					<div><b id="characters"></b>今天合成的字数</div>
+					<div><b id="clips"></b>已保存的录音</div>
+					<div><b id="clip-size"></b>占用空间</div>
+				</div>
+				<ul class="problems" id="problems"></ul>
+				<button class="button" id="clear">删除已保存的录音</button>
+				<p class="note">同一句话只会合成一次。删除后，列车再次报站时会重新合成。</p>
+			</div>
+		</section>
+
+		<section class="stop">
+			<h2>入口与密码</h2>
+			<p>修改入口后，旧地址会立即失效。</p>
+			<div class="card">
+				<div class="grid">
+					<label class="field"><span>管理入口</span><input type="text" class="code" data-path="adminPath" spellcheck="false"></label>
+				</div>
+			</div>
+			<form class="card" id="password-form">
+				<div class="grid">
+					<label class="field"><span>当前密码</span><input type="password" id="password-current" autocomplete="current-password" required></label>
+					<label class="field"><span>新密码 <em>至少 8 位</em></span><input type="password" id="password-next" autocomplete="new-password" minlength="8" required></label>
+				</div>
+				<p><button class="button">修改密码</button></p>
+			</form>
+		</section>
+	</main>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+'use strict';
+const BASE = location.pathname.replace(/\/$/, '');
+const byId = id => document.getElementById(id);
+const TYPES = {
+	dashscope: { name: '阿里云百炼', url: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-audio-3.1-tts-flash' },
+	openai: { name: 'OpenAI 及兼容服务', url: 'https://api.openai.com/v1', model: 'gpt-4o-mini-tts' },
+	azure: { name: '微软语音', url: 'https://eastasia.tts.speech.microsoft.com' },
+	custom: { name: '自定义接口', url: 'https://' },
+};
+let settings, names, savedText, station = '', activeInput, textsTimer, searchTimer, audio, toastTimer;
+
+function el(tag, props = {}, ...children) {
+	const { data, ...rest } = props;
+	const node = Object.assign(document.createElement(tag), rest);
+	Object.entries(data || {}).forEach(([key, value]) => node.dataset[key] = value);
+	node.append(...children);
+	return node;
+}
+
+function toast(text, isBad) {
+	const node = byId('toast');
+	node.textContent = text;
+	node.className = isBad ? 'toast bad' : 'toast';
+	node.hidden = false;
+	clearTimeout(toastTimer);
+	toastTimer = setTimeout(() => node.hidden = true, isBad ? 8000 : 2500);
+}
+
+async function post(path, body = {}) {
+	let response;
+	try {
+		response = await fetch(BASE + '/api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+	} catch (error) {
+		throw new Error('连接不上服务器，请稍后再试');
+	}
+	if ((response.headers.get('Content-Type') || '').startsWith('audio/')) {
+		return response.blob();
+	}
+	const result = await response.json().catch(() => ({}));
+	if (response.status === 401) {
+		showLogin();
+	}
+	if (!response.ok) {
+		throw new Error(result.problem || '操作没有成功，请稍后再试');
+	}
+	return result;
+}
+
+async function attempt(button, action) {
+	button.disabled = true;
+	try {
+		await action();
+	} catch (error) {
+		toast(error.message, true);
+	} finally {
+		button.disabled = false;
+	}
+}
+
+function showLogin() {
+	byId('app').hidden = true;
+	byId('login').hidden = false;
+	byId('login-password').focus();
+}
+
+/* Fields */
+function changed() {
+	byId('unsaved').hidden = JSON.stringify(settings) === savedText;
+	clearTimeout(textsTimer);
+	textsTimer = setTimeout(updateTexts, 350);
+}
+
+function bind(input, target, key) {
+	const isCheckbox = input.type === 'checkbox';
+	if (isCheckbox) {
+		input.checked = target[key];
+	} else {
+		input.value = target[key];
+	}
+	input.oninput = () => {
+		target[key] = isCheckbox ? input.checked : input.type === 'number' || input.type === 'range' ? Number(input.value) : input.value;
+		changed();
+	};
+	return input;
+}
+
+function field(label, input, hint, className = 'field') {
+	return el('label', { className }, el('span', {}, label, hint ? ' ' : '', hint ? el('em', { textContent: hint }) : ''), input);
+}
+
+const text = (target, key, props = {}) => bind(el('input', { type: 'text', spellcheck: false, ...props }), target, key);
+const area = (target, key, rows, props = {}) => bind(el('textarea', { rows, ...props }), target, key);
+
+function select(target, key, options, onChange) {
+	const node = el('select', {}, ...options.map(([value, label]) => el('option', { value, textContent: label })));
+	node.value = target[key];
+	node.onchange = () => {
+		target[key] = node.value;
+		changed();
+		if (onChange) {
+			onChange();
+		}
+	};
+	return node;
+}
+
+function removeButton(list, item, render, label) {
+	return el('button', {
+		type: 'button', className: 'button quiet', textContent: '删除', title: label, onclick: () => {
+			list.splice(list.indexOf(item), 1);
+			render();
+			changed();
+		},
+	});
+}
+
+function renderSegments() {
+	const segments = settings.voice.segments;
+	byId('segments').replaceChildren(...segments.map((segment, index) => {
+		const speed = el('em');
+		const showSpeed = () => speed.textContent = segment.speed.toFixed(2) + ' 倍';
+		const speedInput = bind(el('input', { type: 'range', min: 0.5, max: 2, step: 0.05 }), segment, 'speed');
+		speedInput.addEventListener('input', showSpeed);
+		showSpeed();
+		const listenButton = el('button', { type: 'button', className: 'button', textContent: '试听', onclick: () => attempt(listenButton, () => listen(index)) });
+		return el('div', { className: 'card' },
+			el('div', { className: 'card-head' },
+				text(segment, 'name', { placeholder: '语言名称', ariaLabel: '语言名称' }),
+				el('label', { className: 'switch' }, bind(el('input', { type: 'checkbox' }), segment, 'enabled'), '播报'),
+				el('span', { className: 'spacer' }),
+				index > 0 ? el('button', {
+					type: 'button', className: 'button quiet', textContent: '上移', onclick: () => {
+						segments.splice(index - 1, 0, segments.splice(index, 1)[0]);
+						renderSegments();
+						changed();
+					},
+				}) : '',
+				removeButton(segments, segment, renderSegments, '删除这种语言'),
+				listenButton,
+			),
+			el('div', { className: 'grid' },
+				field('播报内容', area(segment, 'template', 2, { className: 'template' }), '', 'field wide'),
+				field('终点站播报内容', area(segment, 'terminusTemplate', 2, { className: 'template' }), '留空则与上面相同', 'field wide'),
+				field('语音服务', select(segment, 'service', [['', '请选择'], ...settings.services.map(service => [service.id, service.name || '未命名服务'])])),
+				field('音色', text(segment, 'voice', { placeholder: '服务提供的音色名称' })),
+				field('语气要求', text(segment, 'instruction', { placeholder: '例如：请用粤语表达。' }), '部分音色支持'),
+				el('label', { className: 'field' }, el('span', {}, '语速 ', speed), speedInput),
+			),
+		);
+	}));
+}
+
+function renderServices() {
+	const services = settings.services;
+	byId('services').replaceChildren(...services.map(service => {
+		const type = TYPES[service.type] || TYPES.custom;
+		const isCustom = service.type === 'custom';
+		const keyInput = bind(el('input', { type: 'password', autocomplete: 'off', placeholder: service.hasKey ? '已保存，不修改请留空' : '' }), service, 'key');
+		const fields = [
+			field('类型', select(service, 'type', Object.entries(TYPES).map(([id, { name }]) => [id, name]), renderServices)),
+			field('密钥', keyInput),
+			field('接口地址', text(service, 'url', { placeholder: type.url, className: 'code' }), isCustom || service.type === 'azure' ? '' : '留空使用官方地址', isCustom ? 'field wide' : 'field'),
+		];
+		if (service.type !== 'azure') {
+			fields.push(field('模型', text(service, 'model', { placeholder: type.model || '', className: 'code' })));
+		}
+		if (isCustom) {
+			fields.push(
+				field('请求方式', select(service, 'method', [['POST', 'POST'], ['GET', 'GET'], ['PUT', 'PUT']])),
+				field('声音在返回内容里的位置', text(service, 'resultPath', { placeholder: 'data.audio.url', className: 'code' }), '直接返回声音时留空'),
+				field('请求头', area(service, 'headers', 2, { className: 'code', placeholder: 'Authorization: Bearer {{key}}' }), '每行一条', 'field wide'),
+				field('请求内容', area(service, 'body', 4, { className: 'code', placeholder: '{"text": "{{text}}", "voice": "{{voice}}", "speed": {{speed}}}' }), '', 'field wide'),
+				el('p', { className: 'note wide', textContent: '可以使用 {{text}} 播报内容、{{voice}} 音色、{{speed}} 语速、{{model}} 模型、{{instruction}} 语气要求、{{key}} 密钥。返回的声音可以是 WAV 或 MP3。' }),
+			);
+		}
+		return el('div', { className: 'card' },
+			el('div', { className: 'card-head' },
+				text(service, 'name', { placeholder: '服务名称', ariaLabel: '服务名称', onchange: renderSegments }),
+				el('span', { className: 'spacer' }),
+				removeButton(services, service, () => { renderServices(); renderSegments(); }, '删除这个服务'),
+			),
+			el('div', { className: 'grid' }, ...fields),
+		);
+	}));
+}
+
+function renderNames() {
+	['voice-names', 'chat-names'].forEach(id => byId(id).replaceChildren(
+		...names.map(name => el('button', { type: 'button', textContent: name, onmousedown: event => event.preventDefault(), onclick: () => insertName(name) })),
+		el('p', { className: 'note', style: 'flex-basis:100%;margin:2px 0 0', textContent: '点一下名称，插入到正在编辑的内容里。用 [方括号] 括起来的部分，在没有相应信息时会自动省略。' }),
+	));
+}
+
+function insertName(name) {
+	if (!activeInput || !activeInput.isConnected) {
+		toast('请先点一下要编辑的内容', true);
+		return;
+	}
+	activeInput.setRangeText('{' + name + '}', activeInput.selectionStart, activeInput.selectionEnd, 'end');
+	activeInput.dispatchEvent(new Event('input'));
+	activeInput.focus();
+}
+
+function showState(state) {
+	settings = state.settings;
+	names = state.names;
+	savedText = JSON.stringify(settings);
+	document.querySelectorAll('[data-path]').forEach(input => {
+		const path = input.dataset.path.split('.');
+		const key = path.pop();
+		bind(input, path.reduce((target, part) => target[part], settings), key);
+	});
+	renderNames();
+	renderSegments();
+	renderServices();
+	byId('characters').textContent = state.characters.toLocaleString();
+	byId('clips').textContent = state.clips.toLocaleString();
+	byId('clip-size').textContent = (state.clipBytes / 1048576).toFixed(1) + ' MB';
+	byId('problems').replaceChildren(...state.problems.map(problem => el('li', { textContent: problem })));
+	byId('login').hidden = true;
+	byId('app').hidden = false;
+	changed();
+}
+
+/* The board */
+async function updateTexts() {
+	const display = byId('display');
+	if (!station) {
+		display.replaceChildren(el('p', { textContent: '选择一个车站，看看乘客会听到和看到什么。' }));
+		return;
+	}
+	try {
+		const result = await post('texts', { settings, station, terminus: byId('terminus').checked });
+		display.replaceChildren(
+			...result.spoken.map((spoken, index) => el('p', {}, el('small', { textContent: settings.voice.segments[index]?.name || '语音' }), spoken || '（无内容）')),
+			el('p', {}, el('small', { textContent: '提示' }), ...result.messages.flatMap((message, index) => {
+				const dot = el('span', { textContent: '● ', style: 'color:' + (message.color || 'transparent') });
+				return [index ? '　' : '', message.color ? dot : '', message.text];
+			})),
+		);
+	} catch (error) {
+		display.replaceChildren(el('p', { textContent: error.message }));
+	}
+}
+
+async function listen(segment) {
+	const blob = await post('listen', { settings, segment, station, terminus: byId('terminus').checked });
+	if (audio) {
+		audio.pause();
+		URL.revokeObjectURL(audio.src);
+	}
+	audio = new Audio(URL.createObjectURL(blob));
+	await audio.play();
+}
+
+async function searchStations() {
+	const list = byId('station-list');
+	try {
+		const { stations } = await post('stations', { query: byId('station-search').value });
+		list.replaceChildren(...stations.map(({ id, name }) => el('li', {}, el('button', {
+			type: 'button', textContent: name, onclick: () => {
+				station = id;
+				byId('station-search').value = name;
+				list.hidden = true;
+				updateTexts();
+			},
+		}))));
+		list.hidden = !stations.length;
+	} catch (error) {
+		toast(error.message, true);
+	}
+}
+
+/* Events */
+document.addEventListener('focusin', event => {
+	if (event.target.matches('.template, textarea[data-path^="chat."]')) {
+		activeInput = event.target;
+	}
+});
+document.addEventListener('click', event => {
+	if (!event.target.closest('.stations')) {
+		byId('station-list').hidden = true;
+	}
+});
+byId('station-search').onfocus = searchStations;
+byId('station-search').oninput = () => {
+	clearTimeout(searchTimer);
+	searchTimer = setTimeout(searchStations, 250);
+};
+byId('terminus').onchange = updateTexts;
+byId('login').querySelector('form').onsubmit = event => {
+	event.preventDefault();
+	attempt(event.submitter, async () => {
+		await post('login', { password: byId('login-password').value });
+		byId('login-password').value = '';
+		showState(await post('state'));
+	});
+};
+byId('save').onclick = event => attempt(event.target, async () => {
+	const { adminPath } = settings;
+	showState(await post('save', { settings }));
+	toast('已保存');
+	if (adminPath !== BASE) {
+		savedText = JSON.stringify(settings);
+		location.replace(adminPath);
+	}
+});
+byId('logout').onclick = event => attempt(event.target, async () => {
+	await post('logout');
+	savedText = JSON.stringify(settings);
+	location.reload();
+});
+byId('clear').onclick = event => {
+	if (confirm('删除所有已保存的录音？')) {
+		attempt(event.target, async () => {
+			const { characters, clips, clipBytes } = await post('clear');
+			byId('characters').textContent = characters.toLocaleString();
+			byId('clips').textContent = clips.toLocaleString();
+			byId('clip-size').textContent = (clipBytes / 1048576).toFixed(1) + ' MB';
+			toast('已删除');
+		});
+	}
+};
+byId('password-form').onsubmit = event => {
+	event.preventDefault();
+	attempt(event.submitter, async () => {
+		await post('password', { current: byId('password-current').value, next: byId('password-next').value });
+		event.target.reset();
+		toast('密码已修改');
+	});
+};
+byId('add-segment').onclick = () => {
+	settings.voice.segments.push({ name: '', enabled: true, service: settings.services[0]?.id || '', voice: '', instruction: '', speed: 1, template: '下一站，{站名}。[可换乘{换乘}。]', terminusTemplate: '' });
+	renderSegments();
+	changed();
+};
+byId('add-service').onclick = () => {
+	settings.services.push({ id: 's' + Date.now().toString(36), name: '新服务', type: 'openai', url: '', model: '', key: '', method: 'POST', headers: '', body: '', resultPath: '' });
+	renderServices();
+	renderSegments();
+	changed();
+};
+addEventListener('beforeunload', event => {
+	if (settings && JSON.stringify(settings) !== savedText) {
+		event.preventDefault();
+	}
+});
+post('state').then(showState).catch(error => {
+	if (byId('login').hidden) {
+		toast(error.message, true);
+	}
+});
+</script>
+</body>
+</html>

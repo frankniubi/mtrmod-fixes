@@ -1,12 +1,14 @@
 # MTR 4.0.5 — FrankRail performance & route-sign fork
 
-A fork of [Minecraft Transit Railway](https://github.com/Minecraft-Transit-Railway/Minecraft-Transit-Railway) 4.0.x as it runs on the FrankRail server (Fabric 1.20.1), built for **every Minecraft version and loader upstream MTR supports**. It keeps the MTR data format and network protocol, and adds:
+A fork of [Minecraft Transit Railway](https://github.com/Minecraft-Transit-Railway/Minecraft-Transit-Railway) 4.0.x as it runs on the FrankRail server (Fabric 1.20.1), for **Fabric 1.20.1**. It keeps the MTR data format and network protocol, and adds:
 
 - client render-thread performance fixes (rail GPU mesh cache, allocation-light culling, safer dynamic textures),
 - **server-side pre-rendered route textures** served over HTTP/CDN instead of being drawn on every client, with per-server mirror URL and HTTP / Windows IE system proxy controls in Mod Settings,
 - a readable **railway route-sign layout** (including long multi-part HSR names) and a branch-merged metro route map,
 - a fast incremental texture sync (≈11 s → ≈1.3 s per update) with 3-day automatic stale cache expiry on both server and client,
 - upstream MTR 4.0.6 + **vehicle weather cover (rain protection)** and 2-block vehicle PSD/APG remote door detection,
+- **server-made announcements** with editable templates, voices, speed and speech services on a password-protected page,
+- station names on railway signs without "站|Station", with a choice of logos,
 - small client extras (A320 cockpit, sit key, ESC-dismissible loading screen, sync status in chat).
 
 Upstream base: `da04fb0d` on `Minecraft-Transit-Railway/rain-cover` (includes `4.0.6`). The built mod still reports version `4.0.5`.
@@ -40,9 +42,21 @@ Details, method and limits: [`PERFORMANCE_HOTFIX.md`](PERFORMANCE_HOTFIX.md), [`
 
 Server and client must use the same renderer version (`ROUTE_MAP_RENDERER_VERSION` 6, `RENDERER_VERSION` 3). If they differ, or the client's resource pack changes the sign fonts/icons, the client silently renders locally.
 
+- Railway signs show a station name as it is, without "站|Station" behind it. Under the chosen station the sign editor offers a logo: MTR, Frank Rail, Liyv Rail or Iven Rail.
+
+## Announcements
+
+The server writes and speaks the next-station announcement; players hear it only if they switch on *text-to-speech announcements* (off by default). The chat text keeps working without any setup.
+
+1. Open `http(s)://<server>:<webserverPort>/admingo`. The first password is `adminPassword` in the server's `config/mtr-announcements.json`; change it on the page. Path and password can be changed at any time. Use HTTPS (a proxy in front of the port), the built-in server only speaks HTTP.
+2. Add a speech service: Alibaba Cloud Model Studio (DashScope), OpenAI-compatible, Azure, or any HTTP API that returns WAV or MP3. Keys stay on the server and are never sent back to the page.
+3. Edit the templates. `{名称}` inserts a value, `[...]` is left out if a value in it is empty. Each language has its own voice, service, speed and terminus text.
+
+Every sentence is synthesised once, cached on the server and by the players. The voice is skipped if it would not finish before the doors open. Without a usable service the player's narrator reads the text. Older clients and servers keep the previous behaviour.
+
 ## Supported versions
 
-GitHub Actions builds the same matrix as upstream MTR on every push: **Minecraft 1.16.5, 1.17.1, 1.18.2, 1.19.2, 1.19.4, 1.20.1 and 1.20.4, each for Fabric and Forge**, plus server-only (`-server`) jars. Download them from the workflow run's artifacts or from a release; pushing a `v*` tag publishes all jars and `SHA256SUMS.txt` to a GitHub release.
+GitHub Actions builds **Fabric 1.20.1** on every push, plus a server-only (`-server`) jar. The last build for the other versions and Forge is release `v4.0.5-frankrail-20261012`. Download them from the workflow run's artifacts or from a release; pushing a `v*` tag publishes all jars and `SHA256SUMS.txt` to a GitHub release.
 
 | | Status |
 | --- | --- |

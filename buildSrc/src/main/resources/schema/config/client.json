@@ -10,8 +10,7 @@
 			"default": true
 		},
 		"textToSpeechAnnouncements": {
-			"type": "boolean",
-			"default": true
+			"type": "boolean"
 		},
 		"hideTranslucentParts": {
 			"type": "boolean"

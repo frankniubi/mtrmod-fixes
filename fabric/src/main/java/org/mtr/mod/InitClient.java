@@ -19,6 +19,7 @@ import org.mtr.mod.block.BlockStationNameTallBase;
 import org.mtr.mod.block.BlockStationNameTallStanding;
 import org.mtr.mod.block.BlockTactileMap;
 import org.mtr.mod.block.BlockTrainAnnouncer;
+import org.mtr.mod.client.AnnouncementClient;
 import org.mtr.mod.client.CustomResourceLoader;
 import org.mtr.mod.client.DestinationSignClientState;
 import org.mtr.mod.client.DynamicTextureCache;
@@ -411,6 +412,7 @@ public final class InitClient {
 
 		REGISTRY_CLIENT.eventRegistryClient.registerClientDisconnect(() -> {
 			ClientRouteAssetManager.getInstance().onDisconnect();
+			AnnouncementClient.INSTANCE.onDisconnect();
 			org.mtr.mod.screen.DestinationSignSaveState.clearClientSession();
 			DestinationSignClientState.INSTANCE.clear();
 			DestinationSignArrivalsClientCache.INSTANCE.clear();
@@ -458,6 +460,7 @@ public final class InitClient {
 				}
 			}
 
+			AnnouncementClient.INSTANCE.tick();
 			BlockTrainAnnouncer.processQueue();
 			ResourcePackCreatorOperationServlet.tick(millisElapsed);
 

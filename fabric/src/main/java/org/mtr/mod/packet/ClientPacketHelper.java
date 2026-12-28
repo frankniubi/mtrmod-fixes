@@ -5,10 +5,14 @@ import org.mtr.core.data.TransportMode;
 import org.mtr.mapping.holder.*;
 import org.mtr.mapping.mapper.ScreenExtension;
 import org.mtr.mod.Init;
+import org.mtr.mod.announcement.AnnouncementFacts;
+import org.mtr.mod.announcement.AnnouncementManager;
 import org.mtr.mod.block.*;
+import org.mtr.mod.client.AnnouncementClient;
 import org.mtr.mod.client.MinecraftClientData;
 import org.mtr.mod.screen.*;
 
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -51,6 +55,14 @@ public final class ClientPacketHelper {
 
 	public static void handleDestinationSignArrivals(PacketFetchDestinationSignArrivals.ResponsePayload payload) {
 		destinationSignArrivalsHandler.accept(payload);
+	}
+
+	public static void handleAnnouncement(long requestId, List<AnnouncementFacts.Message> messages, String narration, int gapMillis, List<AnnouncementManager.Clip> clips) {
+		AnnouncementClient.INSTANCE.handleAnnouncement(requestId, messages, narration, gapMillis, clips);
+	}
+
+	public static void handleAnnouncementClip(String hash, byte[] bytes) {
+		AnnouncementClient.INSTANCE.handleClip(hash, bytes);
 	}
 
 	public static void openBlockEntityScreen(BlockPos blockPos) {

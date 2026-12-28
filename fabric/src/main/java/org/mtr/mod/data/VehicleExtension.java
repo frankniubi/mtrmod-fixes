@@ -19,6 +19,7 @@ import org.mtr.mod.block.BlockTrainAnnouncer;
 import org.mtr.mod.block.BlockTrainRedstoneSensor;
 import org.mtr.mod.block.BlockTrainSensorBase;
 import org.mtr.mod.block.IBlock;
+import org.mtr.mod.client.AnnouncementClient;
 import org.mtr.mod.client.IDrawing;
 import org.mtr.mod.client.MinecraftClientData;
 import org.mtr.mod.client.VehicleRidingMovement;
@@ -38,6 +39,9 @@ public class VehicleExtension extends Vehicle implements Utilities {
 	private DoubleObjectImmutablePair<DoubleDoubleImmutablePair> platformStoppingDetails;
 
 	public final PersistentVehicleData persistentVehicleData;
+
+	private static final int ESTIMATE_STEP_MILLIS = 100;
+	private static final int MAX_ESTIMATE_MILLIS = 120000;
 
 	public VehicleExtension(VehicleUpdate vehicleUpdate, Data data) {
 		super(vehicleUpdate.getVehicleExtraData(), null, new JsonReader(Utilities.getJsonObjectFromData(vehicleUpdate.getVehicle())), data);
@@ -124,7 +128,7 @@ public class VehicleExtension extends Vehicle implements Utilities {
 			}
 
 			// TODO chat announcements (next station, route number, etc.)
-			if (persistentVehicleData.canAnnounce(oldRailProgress, railProgress)) {
+			if (persistentVehicleData.canAnnounce(oldRailProgress, railProgress) && !AnnouncementClient.INSTANCE.announce(id, thisRouteId, vehicleExtraData.getNextRouteId(), nextStationId, vehicleExtraData.getNextPlatformId())) {
 				InitClient.REGISTRY_CLIENT.sendPacketToServer(new PacketCheckRouteIdHasDisabledAnnouncements(thisRouteId, routeIdHasDisabledAnnouncements -> {
 					if (!routeIdHasDisabledAnnouncements) {
 						final ObjectArrayList<String> narrateText = new ObjectArrayList<>();
@@ -194,6 +198,7 @@ public class VehicleExtension extends Vehicle implements Utilities {
 				}));
 			}
 
+			AnnouncementClient.INSTANCE.tickRiding(this);
 			DrivingGuiRenderer.setVehicle(this);
 		}
 
@@ -316,6 +321,29 @@ public class VehicleExtension extends Vehicle implements Utilities {
 
 	public boolean isVehiclePastSafeStoppingDistance() {
 		return speed > 0 && railProgress + 0.5 * speed * speed / vehicleExtraData.getDeceleration() * POWER_LEVEL_RATIO >= vehicleExtraData.getStoppingPoint();
+	}
+
+	/**
+	 * @return the least time until this vehicle stops, which is when it keeps to the speed limits and does not have to wait for signals
+	 */
+	public long estimateMillisToNextStop() {
+		final double stoppingPoint = vehicleExtraData.getStoppingPoint();
+		int pathIndex = Math.max(0, Utilities.getIndexFromConditionalList(vehicleExtraData.immutablePath, railProgress));
+		double estimatedProgress = railProgress;
+		double estimatedSpeed = speed;
+		long millis = 0;
+		while (estimatedProgress < stoppingPoint - 0.5 && millis < MAX_ESTIMATE_MILLIS && pathIndex < vehicleExtraData.immutablePath.size()) {
+			final PathData pathData = vehicleExtraData.immutablePath.get(pathIndex);
+			if (estimatedProgress >= pathData.getEndDistance()) {
+				pathIndex++;
+			} else {
+				final double speedLimit = Math.min(pathData.getSpeedLimitMetersPerMillisecond(), Math.sqrt(2 * vehicleExtraData.getDeceleration() * (stoppingPoint - estimatedProgress)));
+				estimatedSpeed = Math.max(Siding.ACCELERATION_DEFAULT * ESTIMATE_STEP_MILLIS, Math.min(estimatedSpeed + vehicleExtraData.getAcceleration() * ESTIMATE_STEP_MILLIS, speedLimit));
+				estimatedProgress += estimatedSpeed * ESTIMATE_STEP_MILLIS;
+				millis += ESTIMATE_STEP_MILLIS;
+			}
+		}
+		return millis;
 	}
 
 	@Nullable
