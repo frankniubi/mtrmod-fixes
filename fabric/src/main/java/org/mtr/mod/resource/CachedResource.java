@@ -36,6 +36,11 @@ public final class CachedResource<T> {
 		return data;
 	}
 
+	public void invalidate() {
+		data = null;
+		expiry = 0;
+	}
+
 	public static void tick() {
 		canFetchCache = true;
 		final long currentMillis = System.currentTimeMillis();

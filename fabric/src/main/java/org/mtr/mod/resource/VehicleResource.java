@@ -411,17 +411,18 @@ public final class VehicleResource extends VehicleResourceSchema {
 				}
 			}
 
-			final ObjectArrayList<VehicleModel> modelsToInitialize = new ObjectArrayList<>();
-			modelsToInitialize.addAll(allModelsList);
-			modelsToInitialize.addAll(bogie1Models);
-			modelsToInitialize.addAll(bogie2Models);
-
 			return new CachedResource<>(() -> {
-				for (final VehicleModel vehicleModel : modelsToInitialize) {
-					final DynamicVehicleModel dynamicVehicleModel = vehicleModel.cachedModel.getData(force);
-					if (dynamicVehicleModel == null) {
-						return null;
-					}
+				final ObjectArrayList<DynamicVehicleModel> bodyDynamicModels = collectFreshVehicleModels(allModelsList, force);
+				if (bodyDynamicModels == null) {
+					return null;
+				}
+				final ObjectArrayList<DynamicVehicleModel> bogie1DynamicModels = collectFreshVehicleModels(bogie1Models, force);
+				if (bogie1DynamicModels == null) {
+					return null;
+				}
+				final ObjectArrayList<DynamicVehicleModel> bogie2DynamicModels = collectFreshVehicleModels(bogie2Models, force);
+				if (bogie2DynamicModels == null) {
+					return null;
 				}
 
 				final ObjectArrayList<Box> floors = new ObjectArrayList<>();
@@ -436,7 +437,7 @@ public final class VehicleResource extends VehicleResourceSchema {
 				final Object2ObjectOpenHashMap<PartCondition, ObjectArrayList<OptimizedModelWrapper.ObjModelWrapper>> objModelsBogie2Model = new Object2ObjectOpenHashMap<>();
 
 				final ObjectArrayList<Box> doorways = new ObjectArrayList<>();
-				forEachNonNull(allModelsList, dynamicVehicleModel -> dynamicVehicleModel.writeFloorsAndDoorways(floors, doorways, weatherCoverBoxes, materialGroupsModel, materialGroupsModelDoorsClosed, objModelsModel, objModelsModelDoorsClosed), force);
+				bodyDynamicModels.forEach(dynamicVehicleModel -> dynamicVehicleModel.writeFloorsAndDoorways(floors, doorways, weatherCoverBoxes, materialGroupsModel, materialGroupsModelDoorsClosed, objModelsModel, objModelsModelDoorsClosed));
 
 				if (floors.isEmpty() && doorways.isEmpty()) {
 					Init.LOGGER.info("[{}] No floors or doorways found in vehicle models", id);
@@ -451,9 +452,9 @@ public final class VehicleResource extends VehicleResourceSchema {
 					}
 				}
 
-				forEachNonNull(allModelsList, dynamicVehicleModel -> dynamicVehicleModel.modelProperties.iterateParts(modelPropertiesPart -> modelPropertiesPart.mapDoors(doorways)), force);
-				forEachNonNull(bogie1Models, dynamicVehicleModel -> dynamicVehicleModel.writeFloorsAndDoorways(new ObjectArrayList<>(), new ObjectArrayList<>(), new ObjectArrayList<>(), new Object2ObjectOpenHashMap<>(), materialGroupsBogie1Model, new Object2ObjectOpenHashMap<>(), objModelsBogie1Model), force);
-				forEachNonNull(bogie2Models, dynamicVehicleModel -> dynamicVehicleModel.writeFloorsAndDoorways(new ObjectArrayList<>(), new ObjectArrayList<>(), new ObjectArrayList<>(), new Object2ObjectOpenHashMap<>(), materialGroupsBogie2Model, new Object2ObjectOpenHashMap<>(), objModelsBogie2Model), force);
+				bodyDynamicModels.forEach(dynamicVehicleModel -> dynamicVehicleModel.modelProperties.iterateParts(modelPropertiesPart -> modelPropertiesPart.mapDoors(doorways)));
+				bogie1DynamicModels.forEach(dynamicVehicleModel -> dynamicVehicleModel.writeFloorsAndDoorways(new ObjectArrayList<>(), new ObjectArrayList<>(), new ObjectArrayList<>(), new Object2ObjectOpenHashMap<>(), materialGroupsBogie1Model, new Object2ObjectOpenHashMap<>(), objModelsBogie1Model));
+				bogie2DynamicModels.forEach(dynamicVehicleModel -> dynamicVehicleModel.writeFloorsAndDoorways(new ObjectArrayList<>(), new ObjectArrayList<>(), new ObjectArrayList<>(), new Object2ObjectOpenHashMap<>(), materialGroupsBogie2Model, new Object2ObjectOpenHashMap<>(), objModelsBogie2Model));
 
 				return new CachedResource<>(() -> {
 					final CachedResource<Object2ObjectOpenHashMap<PartCondition, OptimizedModelWrapper>> optimizedModels = writeToOptimizedModels(materialGroupsModel, objModelsModel, modelLifespan);
@@ -556,13 +557,24 @@ public final class VehicleResource extends VehicleResourceSchema {
 		}, modelLifespan);
 	}
 
-	private static void forEachNonNull(ObjectArrayList<VehicleModel> models, Consumer<DynamicVehicleModel> consumer, boolean force) {
-		models.forEach(vehicleModel -> {
-			final DynamicVehicleModel dynamicVehicleModel = vehicleModel.cachedModel.getData(force);
-			if (dynamicVehicleModel != null) {
-				consumer.accept(dynamicVehicleModel);
+	@Nullable
+	private static ObjectArrayList<DynamicVehicleModel> collectFreshVehicleModels(ObjectArrayList<VehicleModel> models, boolean force) {
+		final ObjectArrayList<DynamicVehicleModel> resolved = new ObjectArrayList<>(models.size());
+		for (final VehicleModel vehicleModel : models) {
+			if (vehicleModel == null) {
+				continue;
 			}
-		});
+			DynamicVehicleModel dynamicVehicleModel = vehicleModel.cachedModel.getData(force);
+			if (dynamicVehicleModel != null && dynamicVehicleModel.isModelGeometryConsumed()) {
+				vehicleModel.cachedModel.invalidate();
+				dynamicVehicleModel = vehicleModel.cachedModel.getData(force);
+			}
+			if (dynamicVehicleModel == null || dynamicVehicleModel.isModelGeometryConsumed()) {
+				return null;
+			}
+			resolved.add(dynamicVehicleModel);
+		}
+		return resolved;
 	}
 
 	private static class VehicleResourceCacheHolder {
