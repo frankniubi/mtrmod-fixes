@@ -203,7 +203,7 @@ public final class RouteAssetDataMirror {
 
 	private static RouteAssetRenderSnapshot.Interchange interchange(Station station, IntAVLTreeSet excludedRouteColors) {
 		if (station == null) return RouteAssetRenderSnapshot.Interchange.empty();
-		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(InterchangeRouteDisplay.getStationGroups(station, excludedRouteColors));
+		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(InterchangeRouteDisplay.getStationGroups(station, excludedRouteColors), station.getId());
 		final List<Integer> colors = new ArrayList<>();
 		final List<String> names = new ArrayList<>();
 		display.getEntries().forEach(entry -> {

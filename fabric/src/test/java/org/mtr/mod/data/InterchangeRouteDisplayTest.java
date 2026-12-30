@@ -115,6 +115,72 @@ public final class InterchangeRouteDisplayTest {
 	}
 
 	@Test
+	public void nearbyTransferIncludesItsStationAndPairedLanguages() {
+		final ClientData data = new ClientData();
+		final Station gallery = station(data, "画廊|Gallery", 0);
+		final Station nearby = station(data, "晥墓|Wanmu", 100);
+		gallery.connectedStations.add(nearby);
+		final Route local = route(data, TransportMode.TRAIN, RouteType.NORMAL, "2号线|Line 2", 0x334455);
+		final Route transfer = route(data, TransportMode.TRAIN, RouteType.NORMAL, "3号线|Line 3||ignored", 0x123456);
+		addRoutes(data, gallery, TransportMode.TRAIN, local);
+		addRoutes(data, nearby, TransportMode.TRAIN, transfer);
+		final ObjectArrayList<InterchangeRouteDisplay.StationGroup> groups = InterchangeRouteDisplay.getStationGroups(gallery, new IntAVLTreeSet());
+		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(groups, gallery.getId());
+		Assertions.assertEquals(2, display.getEntries().size());
+		Assertions.assertEquals("2号线|Line 2", display.getEntries().get(0).getText());
+		final InterchangeRouteDisplay.Entry entry = display.getEntries().get(1);
+		Assertions.assertEquals("─ 晥墓－3号线|─ Wanmu - Line 3", entry.getText());
+		Assertions.assertEquals(nearby.getId(), entry.getStationId());
+		Assertions.assertEquals(transfer.getColor(), entry.getColor());
+		Assertions.assertEquals("3号线|Line 3", findGroup(groups, nearby.getId()).getEntries().get(0).getText(),
+				"map formatting must not change broadcast route names");
+	}
+
+	@Test
+	public void singleLanguageStationDoesNotProduceDuplicateNearbyLabels() {
+		final ClientData data = new ClientData();
+		final Station own = station(data, "Gallery", 0);
+		final Station nearby = station(data, "晥墓", 100);
+		own.connectedStations.add(nearby);
+		addRoutes(data, nearby, TransportMode.TRAIN, route(data, TransportMode.TRAIN, RouteType.NORMAL, "Line 3", 0x123456));
+		Assertions.assertEquals("─ 晥墓－Line 3", InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(own, new IntAVLTreeSet()), own.getId()).getEntries().get(0).getText());
+	}
+
+	@Test
+	public void inStationTransferWinsOverTheSameRouteAtANearbyStation() {
+		final ClientData data = new ClientData();
+		final Station own = station(data, "Zulu", 0);
+		final Station nearby = station(data, "Alpha", 100);
+		own.connectedStations.add(nearby);
+		final Route route = route(data, TransportMode.TRAIN, RouteType.NORMAL, "Shared Line", 0x123456);
+		addRoutes(data, own, TransportMode.TRAIN, route);
+		addRoutes(data, nearby, TransportMode.TRAIN, route);
+		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(own, new IntAVLTreeSet()), own.getId());
+		Assertions.assertEquals(1, display.getEntries().size());
+		Assertions.assertEquals("Shared Line", display.getEntries().get(0).getText());
+		Assertions.assertEquals(own.getId(), display.getEntries().get(0).getStationId());
+	}
+
+	@Test
+	public void nearbyLabelsRespectSameColorExclusionAndDoNotInventConnections() {
+		final ClientData data = new ClientData();
+		final Station own = station(data, "Gallery", 0);
+		final Station nearby = station(data, "Wanmu", 100);
+		addRoutes(data, nearby, TransportMode.TRAIN, route(data, TransportMode.TRAIN, RouteType.NORMAL, "Line 3", 0x123456));
+		Assertions.assertTrue(InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(own, new IntAVLTreeSet()), own.getId()).getEntries().isEmpty());
+		own.connectedStations.add(nearby);
+		final IntAVLTreeSet excluded = new IntAVLTreeSet();
+		excluded.add(0x12123456);
+		Assertions.assertTrue(InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(own, excluded), own.getId()).getEntries().isEmpty());
+		Assertions.assertEquals("─ Wanmu - Line 3", InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(own, new IntAVLTreeSet()), own.getId()).getEntries().get(0).getText());
+	}
+
+	@Test
 	public void broadcastMergesDuplicateDisplayNamesAcrossStationZones() {
 		final ClientData data = new ClientData();
 		final Station metro = station(data, "Metro", 0);
