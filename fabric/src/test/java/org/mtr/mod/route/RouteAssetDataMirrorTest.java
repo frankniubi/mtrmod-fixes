@@ -52,6 +52,19 @@ public final class RouteAssetDataMirrorTest {
 	}
 
 	@Test
+	public void identicalFullListDataDoesNotAdvanceTheMirrorEpoch() throws Exception {
+		final RouteAssetDataMirror mirror = new RouteAssetDataMirror();
+		final long generation = mirror.beginGeneration(Set.of("minecraft/overworld"));
+		final ClientData initialData = new ClientData();
+		final org.mtr.libraries.com.google.gson.JsonObject json = Utilities.getJsonObjectFromData(new ListDataResponse(initialData).list());
+
+		Assertions.assertTrue(mirror.acceptListJson(generation, "minecraft/overworld", json));
+		final long firstEpoch = mirror.currentSnapshot().getMutationEpoch();
+		Assertions.assertTrue(mirror.acceptListJson(generation, "minecraft/overworld", json));
+		Assertions.assertEquals(firstEpoch, mirror.currentSnapshot().getMutationEpoch());
+	}
+
+	@Test
 	public void fullListDataRoutesBecomeRenderOccurrences() {
 		final ClientData initialData = new ClientData();
 		Station firstStation;

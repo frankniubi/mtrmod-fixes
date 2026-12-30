@@ -55,52 +55,59 @@ public final class ClientRouteAssetDownloader {
 	private final Transport transport;
 	private final Runnable beforeManifestCommit;
 	private final PacketFallbackTransport packetFallbackTransport;
+	private final OriginCircuitBreaker originCircuitBreaker;
 	private final int maximumConcurrency;
 	private final Set<ActiveTask> activeTasks = ConcurrentHashMap.newKeySet();
 	private final Set<Future<?>> activeWorkerFutures = ConcurrentHashMap.newKeySet();
 	private final ConcurrentHashMap<String, CompletableFuture<byte[]>> downloadsByHash = new ConcurrentHashMap<>();
 	private final AtomicLong cancellationEpoch = new AtomicLong();
+	private volatile String lastOrigin = "";
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor) {
-		this(diskCache, executor, new OkHttpTransport(), () -> { }, PacketFallbackTransport.DISABLED, inferConcurrency(executor));
+		this(diskCache, executor, new OkHttpTransport(), () -> { }, PacketFallbackTransport.DISABLED, inferConcurrency(executor), new OriginCircuitBreaker());
 	}
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor, Transport transport) {
-		this(diskCache, executor, transport, () -> { }, PacketFallbackTransport.DISABLED, inferConcurrency(executor));
+		this(diskCache, executor, transport, () -> { }, PacketFallbackTransport.DISABLED, inferConcurrency(executor), new OriginCircuitBreaker());
 	}
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor, Runnable beforeManifestCommit) {
-		this(diskCache, executor, new OkHttpTransport(), beforeManifestCommit, PacketFallbackTransport.DISABLED, inferConcurrency(executor));
+		this(diskCache, executor, new OkHttpTransport(), beforeManifestCommit, PacketFallbackTransport.DISABLED, inferConcurrency(executor), new OriginCircuitBreaker());
 	}
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor, Transport transport, Runnable beforeManifestCommit) {
-		this(diskCache, executor, transport, beforeManifestCommit, PacketFallbackTransport.DISABLED, inferConcurrency(executor));
+		this(diskCache, executor, transport, beforeManifestCommit, PacketFallbackTransport.DISABLED, inferConcurrency(executor), new OriginCircuitBreaker());
 	}
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor, int maximumConcurrency) {
-		this(diskCache, executor, new OkHttpTransport(), () -> { }, PacketFallbackTransport.DISABLED, maximumConcurrency);
+		this(diskCache, executor, new OkHttpTransport(), () -> { }, PacketFallbackTransport.DISABLED, maximumConcurrency, new OriginCircuitBreaker());
 	}
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor, Transport transport, Runnable beforeManifestCommit, int maximumConcurrency) {
-		this(diskCache, executor, transport, beforeManifestCommit, PacketFallbackTransport.DISABLED, maximumConcurrency);
+		this(diskCache, executor, transport, beforeManifestCommit, PacketFallbackTransport.DISABLED, maximumConcurrency, new OriginCircuitBreaker());
 	}
 
 	private ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor, Transport transport, Runnable beforeManifestCommit, PacketFallbackTransport packetFallbackTransport, int maximumConcurrency) {
+		this(diskCache, executor, transport, beforeManifestCommit, packetFallbackTransport, maximumConcurrency, new OriginCircuitBreaker());
+	}
+
+	ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor, Transport transport, Runnable beforeManifestCommit, PacketFallbackTransport packetFallbackTransport, int maximumConcurrency, OriginCircuitBreaker originCircuitBreaker) {
 		this.diskCache = Objects.requireNonNull(diskCache, "diskCache");
 		this.executor = Objects.requireNonNull(executor, "executor");
 		this.transport = Objects.requireNonNull(transport, "transport");
 		this.beforeManifestCommit = Objects.requireNonNull(beforeManifestCommit, "beforeManifestCommit");
 		this.packetFallbackTransport = Objects.requireNonNull(packetFallbackTransport, "packetFallbackTransport");
+		this.originCircuitBreaker = Objects.requireNonNull(originCircuitBreaker, "originCircuitBreaker");
 		if (maximumConcurrency < 1 || maximumConcurrency > 8) throw new IllegalArgumentException("Invalid route asset download concurrency");
 		this.maximumConcurrency = maximumConcurrency;
 	}
 
 	public static ClientRouteAssetDownloader withPacketFallback(ClientRouteAssetDiskCache diskCache, ExecutorService executor, PacketFallbackTransport packetFallbackTransport, int maximumConcurrency) {
-		return new ClientRouteAssetDownloader(diskCache, executor, new OkHttpTransport(), () -> { }, packetFallbackTransport, maximumConcurrency);
+		return new ClientRouteAssetDownloader(diskCache, executor, new OkHttpTransport(), () -> { }, packetFallbackTransport, maximumConcurrency, new OriginCircuitBreaker());
 	}
 
 	public static ClientRouteAssetDownloader withPacketFallback(ClientRouteAssetDiskCache diskCache, ExecutorService executor, Transport transport, PacketFallbackTransport packetFallbackTransport, int maximumConcurrency) {
-		return new ClientRouteAssetDownloader(diskCache, executor, transport, () -> { }, packetFallbackTransport, maximumConcurrency);
+		return new ClientRouteAssetDownloader(diskCache, executor, transport, () -> { }, packetFallbackTransport, maximumConcurrency, new OriginCircuitBreaker());
 	}
 
 	public CompletableFuture<byte[]> download(DownloadRequest request) {
@@ -153,6 +160,23 @@ public final class ClientRouteAssetDownloader {
 		downloadsByHash.clear();
 	}
 
+	/**
+	 * A server revision notice is an explicit signal that the origin may be
+	 * healthy again. Let the next request be the single half-open probe rather
+	 * than waiting for the current exponential cooldown.
+	 */
+	public void onRevisionNotice() {
+		originCircuitBreaker.onRevisionNotice();
+	}
+
+	OriginCircuitBreaker getOriginCircuitBreaker() {
+		return originCircuitBreaker;
+	}
+
+	String getLastOrigin() {
+		return lastOrigin;
+	}
+
 	private CompletableFuture<byte[]> submit(DownloadRequest request) {
 		final CompletableFuture<byte[]> completion = new CompletableFuture<>();
 		final ActiveTask task = new ActiveTask(completion);
@@ -178,13 +202,31 @@ public final class ClientRouteAssetDownloader {
 	}
 
 	private byte[] downloadWithRetries(DownloadRequest request, long expectedCancellationEpoch) throws IOException {
+		final String origin = originKey(request.target);
+		lastOrigin = origin;
 		IOException lastFailure = null;
 		for (int attempt = 0; attempt <= RouteAssetProtocol.MAX_HTTP_RETRIES; attempt++) {
 			checkCurrent(request, expectedCancellationEpoch);
+			if (!originCircuitBreaker.allow(origin)) {
+				final IOException circuitFailure = new IOException("Route asset origin circuit is open: " + origin);
+				return downloadWithPacketFallback(request, expectedCancellationEpoch, lastFailure == null ? circuitFailure : lastFailure);
+			}
+			boolean outcomeRecorded = false;
 			try {
-				return downloadOnce(request, expectedCancellationEpoch);
+				final byte[] bytes = downloadOnce(request, expectedCancellationEpoch);
+				originCircuitBreaker.onSuccess(origin);
+				outcomeRecorded = true;
+				return bytes;
 			} catch (IOException exception) {
 				lastFailure = exception;
+				if (isNotFound(exception)) originCircuitBreaker.onNotFound(origin);
+				else originCircuitBreaker.onFailure(origin);
+				outcomeRecorded = true;
+			} finally {
+				// CancellationException and other runtime failures can escape
+				// downloadOnce before an HTTP result exists. Never leave a
+				// half-open probe permanently reserved in that case.
+				if (!outcomeRecorded) originCircuitBreaker.onAbandoned(origin);
 			}
 		}
 		return downloadWithPacketFallback(request, expectedCancellationEpoch, Objects.requireNonNull(lastFailure));
@@ -389,7 +431,7 @@ public final class ClientRouteAssetDownloader {
 					target = request.policy.resolveRedirect(target, URI.create(location), redirects + 1).orElseThrow(() -> new IOException("Route asset redirect was rejected"));
 					continue;
 				}
-				if (response.getCode() != 200) throw new IOException("Route asset HTTP status " + response.getCode());
+				if (response.getCode() != 200) throw new HttpStatusException(response.getCode());
 				final long contentLength = response.getContentLength();
 				if (contentLength > request.maximumBytes || request.expectedLength >= 0 && contentLength >= 0 && contentLength != request.expectedLength) {
 					throw new IOException("Route asset Content-Length is invalid");
@@ -443,8 +485,39 @@ public final class ClientRouteAssetDownloader {
 		return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
 	}
 
+	private static boolean isNotFound(IOException exception) {
+		Throwable current = exception;
+		while (current != null) {
+			if (current instanceof HttpStatusException && ((HttpStatusException) current).getStatusCode() == 404) return true;
+			current = current.getCause();
+		}
+		return false;
+	}
+
+	private static String originKey(ClientRouteAssetUrlPolicy.ResolvedTarget target) {
+		final URI uri = target.getUri();
+		final String scheme = Objects.requireNonNull(uri.getScheme(), "origin scheme").toLowerCase(Locale.ROOT);
+		final String host = Objects.requireNonNull(uri.getHost(), "origin host").toLowerCase(Locale.ROOT);
+		final String renderedHost = host.indexOf(':') >= 0 && !host.startsWith("[") ? '[' + host + ']' : host;
+		final int port = uri.getPort() >= 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
+		return scheme + "://" + renderedHost + ':' + port;
+	}
+
 	private static String normalizeHost(String host) {
 		return Objects.requireNonNull(host, "host").toLowerCase(Locale.ROOT);
+	}
+
+	private static final class HttpStatusException extends IOException {
+		private final int statusCode;
+
+		private HttpStatusException(int statusCode) {
+			super("Route asset HTTP status " + statusCode);
+			this.statusCode = statusCode;
+		}
+
+		private int getStatusCode() {
+			return statusCode;
+		}
 	}
 
 	@FunctionalInterface

@@ -506,7 +506,7 @@ public class RouteMapGenerator implements IGui {
 							final boolean hasRailwayInterchange;
 							final boolean hasAirportInterchange;
 							if (station != null) {
-								final InterchangeRouteDisplay.RouteMapDisplay routeMapDisplay = InterchangeRouteDisplay.getRouteMapDisplay(InterchangeRouteDisplay.getStationGroups(station, excludedRouteColors));
+								final InterchangeRouteDisplay.RouteMapDisplay routeMapDisplay = InterchangeRouteDisplay.getRouteMapDisplay(InterchangeRouteDisplay.getStationGroups(station, excludedRouteColors), station.getId());
 								routeMapDisplay.getEntries().forEach(entry -> {
 									interchangeColors.add(entry.getColor());
 									interchangeNames.add(entry.getText());
@@ -531,8 +531,16 @@ public class RouteMapGenerator implements IGui {
 					final boolean currentStation = stationPositionGrouped.stationOffset == 0;
 					final boolean passed = stationPositionGrouped.stationOffset < 0;
 
-					final IntArrayList interchangeColors = stationPositionGrouped.interchangeColors;
-					if (!interchangeColors.isEmpty() && !currentStation) {
+					final IntArrayList interchangeColors = new IntArrayList();
+					final ObjectArrayList<String> interchangeNames = new ObjectArrayList<>();
+					for (int index = 0; index < stationPositionGrouped.interchangeNames.size(); index++) {
+						final String name = stationPositionGrouped.interchangeNames.get(index);
+						if (!currentStation || name.startsWith(InterchangeRouteDisplay.NEARBY_DISPLAY_PREFIX)) {
+							interchangeColors.add(stationPositionGrouped.interchangeColors.getInt(index));
+							interchangeNames.add(name);
+						}
+					}
+					if (!interchangeColors.isEmpty()) {
 						final int lineHeight = lineSize * 2;
 						final int lineWidth = (int) Math.ceil((float) lineSize / interchangeColors.size());
 						for (int i = 0; i < interchangeColors.size(); i++) {
@@ -544,7 +552,7 @@ public class RouteMapGenerator implements IGui {
 						}
 
 						final int[] dimensions = new int[2];
-						final byte[] pixels = clientCache.getTextPixels(IGui.mergeStations(stationPositionGrouped.interchangeNames), dimensions, maxStringWidth - (vertical ? lineHeight : 0), (int) ((fontSizeBig + fontSizeSmall) * DynamicTextureCache.LINE_HEIGHT_MULTIPLIER / 2), fontSizeBig / 2, fontSizeSmall / 2, 0, vertical ? HorizontalAlignment.LEFT : HorizontalAlignment.CENTER);
+						final byte[] pixels = clientCache.getTextPixels(IGui.mergeStations(interchangeNames), dimensions, maxStringWidth - (vertical ? lineHeight : 0), (int) ((fontSizeBig + fontSizeSmall) * DynamicTextureCache.LINE_HEIGHT_MULTIPLIER / 2), fontSizeBig / 2, fontSizeSmall / 2, 0, vertical ? HorizontalAlignment.LEFT : HorizontalAlignment.CENTER);
 						drawString(nativeImage, pixels, x, y + (textBelow ? -1 - lineHeight : lines * lineSpacing + lineHeight), dimensions, HorizontalAlignment.CENTER, textBelow ? VerticalAlignment.BOTTOM : VerticalAlignment.TOP, 0, passed ? ARGB_LIGHT_GRAY : ARGB_BLACK, vertical);
 					}
 

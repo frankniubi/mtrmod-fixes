@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.nio.charset.StandardCharsets;
 
 public final class RouteAssetDataMirror {
 
@@ -51,17 +52,23 @@ public final class RouteAssetDataMirror {
 	public synchronized boolean acceptListJson(long generation, String dimension, JsonObject jsonObject) {
 		if (!isExpected(generation, dimension)) return false;
 		final ClientData clientData = new ClientData();
+		final String dimensionId = validateDimension(dimension);
+		final String listFingerprint = RouteAssetHash.sha256(jsonObject.toString().getBytes(StandardCharsets.UTF_8));
+		final MutableDimension existing = dimensions.get(dimensionId);
+		if (existing != null && existing.clientData != null && listFingerprint.equals(existing.listFingerprint)) {
+			receivedDimensions.add(dimensionId);
+			return true;
+		}
 		new ListDataResponse(new JsonReader(jsonObject), clientData).write();
 		clientData.sync();
-		final String dimensionId = validateDimension(dimension);
-		dimensions.put(dimensionId, new MutableDimension(clientData, materialize(dimensionId, clientData, ++epoch)));
+		dimensions.put(dimensionId, new MutableDimension(clientData, materialize(dimensionId, clientData, ++epoch), listFingerprint));
 		receivedDimensions.add(dimensionId);
 		return true;
 	}
 
 	public synchronized boolean acceptDimension(long generation, DimensionSnapshot dimensionSnapshot) {
 		if (!isExpected(generation, dimensionSnapshot.dimension)) return false;
-		dimensions.put(dimensionSnapshot.dimension, new MutableDimension(null, dimensionSnapshot.copyWithEpoch(++epoch)));
+		dimensions.put(dimensionSnapshot.dimension, new MutableDimension(null, dimensionSnapshot.copyWithEpoch(++epoch), ""));
 		receivedDimensions.add(dimensionSnapshot.dimension);
 		return true;
 	}
@@ -72,6 +79,7 @@ public final class RouteAssetDataMirror {
 		new UpdateDataResponse(new JsonReader(jsonObject), mutableDimension.clientData).write();
 		mutableDimension.clientData.sync();
 		mutableDimension.snapshot = materialize(dimension, mutableDimension.clientData, ++epoch);
+		mutableDimension.listFingerprint = "";
 		return true;
 	}
 
@@ -81,6 +89,7 @@ public final class RouteAssetDataMirror {
 		new DeleteDataResponse(new JsonReader(jsonObject)).write(mutableDimension.clientData);
 		mutableDimension.clientData.sync();
 		mutableDimension.snapshot = materialize(dimension, mutableDimension.clientData, ++epoch);
+		mutableDimension.listFingerprint = "";
 		return true;
 	}
 
@@ -90,6 +99,7 @@ public final class RouteAssetDataMirror {
 		final TreeMap<Long, PlatformSnapshot> platforms = new TreeMap<>(mutableDimension.snapshot.platforms);
 		platforms.put(platform.id, platform);
 		mutableDimension.snapshot = new DimensionSnapshot(dimension, ++epoch, platforms, mutableDimension.snapshot.destinationSignTopology);
+		mutableDimension.listFingerprint = "";
 		return true;
 	}
 
@@ -99,6 +109,7 @@ public final class RouteAssetDataMirror {
 		final TreeMap<Long, PlatformSnapshot> platforms = new TreeMap<>(mutableDimension.snapshot.platforms);
 		if (platforms.remove(platformId) == null) return false;
 		mutableDimension.snapshot = new DimensionSnapshot(dimension, ++epoch, platforms, mutableDimension.snapshot.destinationSignTopology);
+		mutableDimension.listFingerprint = "";
 		return true;
 	}
 
@@ -109,6 +120,10 @@ public final class RouteAssetDataMirror {
 
 	public synchronized Snapshot currentSnapshot() {
 		return snapshotInternal(generation);
+	}
+
+	public synchronized long getMutationEpoch() {
+		return epoch;
 	}
 
 	private Snapshot snapshotInternal(long generation) {
@@ -204,7 +219,7 @@ public final class RouteAssetDataMirror {
 
 	private static RouteAssetRenderSnapshot.Interchange interchange(Station station, IntAVLTreeSet excludedRouteColors) {
 		if (station == null) return RouteAssetRenderSnapshot.Interchange.empty();
-		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(InterchangeRouteDisplay.getStationGroups(station, excludedRouteColors));
+		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(InterchangeRouteDisplay.getStationGroups(station, excludedRouteColors), station.getId());
 		final List<Integer> colors = new ArrayList<>();
 		final List<String> names = new ArrayList<>();
 		display.getEntries().forEach(entry -> {
@@ -231,24 +246,31 @@ public final class RouteAssetDataMirror {
 	private static final class MutableDimension {
 		private final ClientData clientData;
 		private DimensionSnapshot snapshot;
+		private String listFingerprint;
 
-		private MutableDimension(ClientData clientData, DimensionSnapshot snapshot) {
+		private MutableDimension(ClientData clientData, DimensionSnapshot snapshot, String listFingerprint) {
 			this.clientData = clientData;
 			this.snapshot = snapshot;
+			this.listFingerprint = listFingerprint;
 		}
 	}
 
 	public static final class Snapshot {
 		private final long generation;
 		private final Map<String, DimensionSnapshot> dimensions;
+		private final long mutationEpoch;
 
 		public Snapshot(long generation, Map<String, DimensionSnapshot> dimensions) {
 			this.generation = generation;
 			this.dimensions = Collections.unmodifiableMap(new TreeMap<>(dimensions));
+			long maxEpoch = 0;
+			for (final DimensionSnapshot dimension : dimensions.values()) maxEpoch = Math.max(maxEpoch, dimension.getEpoch());
+			this.mutationEpoch = maxEpoch;
 		}
 
 		public long getGeneration() { return generation; }
 		public Map<String, DimensionSnapshot> getDimensions() { return dimensions; }
+		public long getMutationEpoch() { return mutationEpoch; }
 	}
 
 	public static final class DimensionSnapshot {

@@ -9,6 +9,11 @@ import java.io.ByteArrayInputStream;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class RouteAssetTextRasterizerTest {
 
@@ -83,6 +88,59 @@ public final class RouteAssetTextRasterizerTest {
 		Assertions.assertTrue(hasInkInColumn(pixels, value.getWidth(), value.getHeight(), value.getWidth() - 1));
 		Assertions.assertTrue(hasInkInRow(pixels, value.getWidth(), 0));
 		Assertions.assertTrue(hasInkInRow(pixels, value.getWidth(), value.getHeight() - 1));
+	}
+
+	@Test
+	public void rasterCacheEnforcesEntryAndTotalPixelBudgets() throws Exception {
+		final Font latin = Font.createFont(Font.TRUETYPE_FONT, new ByteArrayInputStream(latinFontBytes));
+		final Font cjk = Font.createFont(Font.TRUETYPE_FONT, new ByteArrayInputStream(cjkFontBytes));
+		final RouteAssetTextRasterizer.AwtRasterizer bounded = new RouteAssetTextRasterizer.AwtRasterizer(latin, cjk, 2, 10_000, 32);
+
+		bounded.rasterize("AAAA", 64, 32, 16, 16, 0, RouteAssetTextRasterizer.Alignment.LEFT, "NORMAL");
+		bounded.rasterize("BBBB", 64, 32, 16, 16, 0, RouteAssetTextRasterizer.Alignment.LEFT, "NORMAL");
+		Assertions.assertTrue(bounded.getTotalPixels() <= 32);
+		Assertions.assertTrue(bounded.getCacheEntries() <= 2);
+		Assertions.assertTrue(bounded.getCacheEvictions() > 0);
+
+		final RouteAssetTextRasterizer.AwtRasterizer singleEntry = new RouteAssetTextRasterizer.AwtRasterizer(latin, cjk, 2, 1, 32);
+		final RouteAssetTextRasterizer.RasterizedText rendered = singleEntry.rasterize("A", 64, 32, 16, 16, 0, RouteAssetTextRasterizer.Alignment.LEFT, "NORMAL");
+		Assertions.assertTrue((long) rendered.getWidth() * rendered.getHeight() > 1);
+		Assertions.assertEquals(0, singleEntry.getCacheEntries());
+		Assertions.assertEquals(0, singleEntry.getTotalPixels());
+	}
+
+	@Test
+	public void concurrentSameKeyRasterizationReturnsIdenticalPixelsAndCountsHits() throws Exception {
+		final Font latin = Font.createFont(Font.TRUETYPE_FONT, new ByteArrayInputStream(latinFontBytes));
+		final Font cjk = Font.createFont(Font.TRUETYPE_FONT, new ByteArrayInputStream(cjkFontBytes));
+		final RouteAssetTextRasterizer.AwtRasterizer concurrent = new RouteAssetTextRasterizer.AwtRasterizer(latin, cjk, 16, 10_000, 100_000);
+		final ExecutorService executor = Executors.newFixedThreadPool(8);
+		try {
+			final List<Future<RouteAssetTextRasterizer.RasterizedText>> futures = new ArrayList<>();
+			for (int index = 0; index < 8; index++) {
+				futures.add(executor.submit(() -> concurrent.rasterize("Concurrent station", 256, 64, 24, 16, 2, RouteAssetTextRasterizer.Alignment.LEFT, "NORMAL")));
+			}
+			final byte[] expected = futures.get(0).get().getPixels();
+			for (Future<RouteAssetTextRasterizer.RasterizedText> future : futures) {
+				Assertions.assertArrayEquals(expected, future.get().getPixels());
+			}
+			Assertions.assertTrue(concurrent.getCacheHits() > 0);
+			Assertions.assertTrue(concurrent.getCacheMisses() > 0);
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	public void rasterStatsAggregateLiveInstancesWithoutAStaticStrongReference() throws Exception {
+		final String source = Files.readString(mainSourcePath());
+		Assertions.assertTrue(source.contains("WeakReference<AwtRasterizer>"));
+		Assertions.assertFalse(source.contains("static volatile AwtRasterizer latestInstance"));
+
+		final RouteAssetTextRasterizer.AwtRasterizer.CacheStats stats = RouteAssetTextRasterizer.AwtRasterizer.snapshotStats();
+		Assertions.assertTrue(stats.getLiveInstances() > 0);
+		Assertions.assertTrue(stats.getEntries() >= 0);
+		Assertions.assertTrue(stats.getPixels() >= 0);
 	}
 
 	private static void assertSameRaster(String actualValue, String expectedValue) {

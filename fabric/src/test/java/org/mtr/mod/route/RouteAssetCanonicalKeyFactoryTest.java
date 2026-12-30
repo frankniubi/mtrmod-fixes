@@ -23,6 +23,32 @@ public final class RouteAssetCanonicalKeyFactoryTest {
 	}
 
 	@Test
+	public void colorParametersMatchTheReferenceHexFormatting() {
+		final int[] colors = {0, 1, 0xF, 0x10, 0xFFFFFF, 0x12345678, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xDEADBEEF};
+		final String[] parameters = {"bg", "text", "transparent"};
+		for (final int color : colors) {
+			final String expected = String.format(java.util.Locale.ROOT, "%08X", color);
+			final RouteAssetKey arrow = RouteAssetCanonicalKeyFactory.directionArrow("minecraft/overworld", 7, 2, "NORMAL", true, false,
+					RouteAssetTextRasterizer.Alignment.CENTER, true, 0.2F, 22F / 5, color, color, color);
+			for (final String parameter : parameters) {
+				Assertions.assertEquals(expected, arrow.getVariant().getParameters().get(parameter), parameter + " for color " + color);
+			}
+		}
+	}
+
+	@Test
+	public void aspectRatiosStillDecodeOnlyFromTheirCanonicalForm() {
+		for (final float aspectRatio : new float[]{0.125F, 1F / 3, 37F / 22, 1.5F, 8F}) {
+			final RouteAssetKey key = RouteAssetCanonicalKeyFactory.routeMap("minecraft/overworld", 7, 2, "NORMAL", RouteMapPurpose.GENERIC, true, false, aspectRatio, false);
+			Assertions.assertNotNull(RouteAssetCanonicalKeyFactory.decodeRouteMap(key), "aspect ratio " + aspectRatio);
+		}
+		// A three part ratio and a zero denominator are both rejected, exactly as when the field was split on colons.
+		Assertions.assertNull(RouteAssetCanonicalKeyFactory.decodeRouteMap(RouteAssetKey.parse("minecraft/overworld|ROUTE_MAP|7|2|NORMAL|a=1:2:3,f=0,p=GENERIC,t=0,v=1")));
+		Assertions.assertNull(RouteAssetCanonicalKeyFactory.decodeRouteMap(RouteAssetKey.parse("minecraft/overworld|ROUTE_MAP|7|2|NORMAL|a=1:0,f=0,p=GENERIC,t=0,v=1")));
+		Assertions.assertNull(RouteAssetCanonicalKeyFactory.decodeRouteMap(RouteAssetKey.parse("minecraft/overworld|ROUTE_MAP|7|2|NORMAL|a=:,f=0,p=GENERIC,t=0,v=1")));
+	}
+
+	@Test
 	public void routeSignStyleIsCanonicalWhileGenericSchemaStaysStable() {
 		final RouteAssetKey auto = routeSign(RouteSignStyleMode.AUTO);
 		final RouteAssetKey railway = routeSign(RouteSignStyleMode.RAILWAY);

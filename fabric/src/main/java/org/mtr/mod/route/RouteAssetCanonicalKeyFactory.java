@@ -3,7 +3,6 @@ package org.mtr.mod.route;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Collections;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -14,6 +13,7 @@ import java.util.stream.Collectors;
 
 public final class RouteAssetCanonicalKeyFactory {
 
+	private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
 	private static final float MIN_ASPECT_RATIO = 0.125F;
 	private static final float MAX_ASPECT_RATIO = 8;
 	private static final float MAX_PADDING_SCALE = 0.5F;
@@ -334,12 +334,12 @@ public final class RouteAssetCanonicalKeyFactory {
 		if (value == null) return null;
 		final float parsed;
 		try {
-			final String[] parts = value.split(":", -1);
-			if (parts.length == 1) {
+			final int separator = value.indexOf(':');
+			if (separator < 0) {
 				parsed = Float.parseFloat(value);
-			} else if (parts.length == 2) {
-				final int numerator = Integer.parseInt(parts[0]);
-				final int denominator = Integer.parseInt(parts[1]);
+			} else if (value.indexOf(':', separator + 1) < 0) {
+				final int numerator = Integer.parseInt(value.substring(0, separator));
+				final int denominator = Integer.parseInt(value.substring(separator + 1));
 				if (denominator <= 0) return null;
 				parsed = (float) numerator / denominator;
 			} else {
@@ -353,12 +353,26 @@ public final class RouteAssetCanonicalKeyFactory {
 		}
 	}
 
+	/**
+	 * Equivalent to {@code String.format(Locale.ROOT, "%08X", color)} for every int value, including the
+	 * two's complement form of negative colors, without the format string parsing cost. Encoding colors is on
+	 * the hot path of every dependency fingerprint.
+	 */
 	private static String encodeColor(int color) {
-		return String.format(Locale.ROOT, "%08X", color);
+		final char[] digits = new char[8];
+		for (int index = 7; index >= 0; index--) {
+			digits[index] = HEX_DIGITS[color & 0xF];
+			color >>>= 4;
+		}
+		return new String(digits);
 	}
 
 	private static Integer decodeColor(String value) {
-		if (value == null || !value.matches("[0-9A-F]{8}")) return null;
+		if (value == null || value.length() != 8) return null;
+		for (int index = 0; index < 8; index++) {
+			final char character = value.charAt(index);
+			if (!(character >= '0' && character <= '9') && !(character >= 'A' && character <= 'F')) return null;
+		}
 		try {
 			final int color = (int) Long.parseLong(value, 16);
 			return encodeColor(color).equals(value) ? color : null;

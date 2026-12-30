@@ -4,7 +4,7 @@ public final class RouteAssetProtocol {
 
 	public static final int PROTOCOL_VERSION = 3;
 	public static final int RENDERER_VERSION = 3;
-	public static final int ROUTE_MAP_RENDERER_VERSION = 4;
+	public static final int ROUTE_MAP_RENDERER_VERSION = 5;
 	public static final int CORRIDOR_SCHEMA_VERSION = 4;
 	public static final int DESTINATION_SIGN_RENDERER_VERSION = 6;
 	public static final int MIN_REUSABLE_PNG_RENDERER_VERSION = 1;

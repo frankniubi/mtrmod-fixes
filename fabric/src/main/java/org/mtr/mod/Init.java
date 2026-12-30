@@ -150,6 +150,34 @@ public final class Init implements Utilities {
 			commandBuilderMtr.then("clearVehicles", commandBuilderClear -> depotOperationFromCommand(commandBuilderClear, DepotOperation.CLEAR));
 			// Instant deploy depot(s) by name
 			commandBuilderMtr.then("instantDeploy", commandBuilderInstantDeploy -> depotOperationFromCommand(commandBuilderInstantDeploy, DepotOperation.INSTANT_DEPLOY));
+			// Route asset diagnostics and an operator-triggered refresh
+			commandBuilderMtr.then("routeassets", commandBuilderRouteAssets -> {
+				commandBuilderRouteAssets.permissionLevel(2);
+				commandBuilderRouteAssets.then("stats", commandBuilderStats -> commandBuilderStats.executes(contextHandler -> {
+					if (routeAssetServerManager == null) {
+						contextHandler.sendFailure("Route assets are disabled");
+						return 0;
+					}
+					contextHandler.sendSuccess(routeAssetServerManager.formatStats(), false);
+					return 1;
+				}));
+				commandBuilderRouteAssets.then("refresh", commandBuilderRefresh -> {
+					commandBuilderRefresh.permissionLevel(3);
+					commandBuilderRefresh.executes(contextHandler -> {
+						if (routeAssetServerManager == null) {
+							contextHandler.sendFailure("Route assets are disabled");
+							return 0;
+						}
+						if (routeAssetServerManager.isCoordinatorBusySnapshot()) {
+							contextHandler.sendSuccess("Route asset generation is already in progress", false);
+						} else {
+							routeAssetServerManager.requestRefresh(contextHandler.getServer(), "operator");
+							contextHandler.sendSuccess("Route asset refresh queued", false);
+						}
+						return 1;
+					});
+				});
+			});
 			// Force copy a world backup from one folder another
 			commandBuilderMtr.then("restoreWorld", commandBuilderRestoreWorld -> {
 				commandBuilderRestoreWorld.permissionLevel(4);
@@ -207,7 +235,10 @@ public final class Init implements Utilities {
 			final Path mtrRoot = minecraftServer.getSavePath(WorldSavePath.getRootMapped()).resolve("mtr");
 			if (Config.getServer().getRouteTextureAssetsEnabled()) {
 				try {
-					routeAssetServerManager = new RouteAssetServerManager(mtrRoot.resolve(Config.getServer().getRouteTextureOutputDirectory()), Config.getServer().getRouteTextureGenerationThreads(), Config.getServer().getRouteTextureRetainedRevisions());
+					if (Config.getServer().isRouteTextureGenerationMaxTickMillisBelowStageOne()) {
+						LOGGER.warn("route_texture side=server event=config_clamped key=routeTextureGenerationMaxTickMillis requested={} effective=51", Config.getServer().getRouteTextureGenerationMaxTickMillisConfigured());
+					}
+					routeAssetServerManager = new RouteAssetServerManager(mtrRoot.resolve(Config.getServer().getRouteTextureOutputDirectory()), Config.getServer().getRouteTextureGenerationThreads(), Config.getServer().getRouteTextureRetainedRevisions(), Config.getServer().getRouteTextureGenerationMaxTickMillis());
 				} catch (Exception exception) {
 					routeAssetServerManager = null;
 					LOGGER.error("Unable to initialize server route texture assets", exception);
@@ -218,7 +249,7 @@ public final class Init implements Utilities {
 				if (serverPort >= 0) {
 					routeAssetServerManager.setOriginPort(serverPort);
 				}
-				routeAssetServerManager.start(minecraftServer);
+				routeAssetServerManager.start(minecraftServer, Config.getServer().isRouteTextureGenerationThreadsAutomatic() ? "auto" : "explicit");
 			}
 
 			serverTick = 0;

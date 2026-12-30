@@ -38,6 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class ClientRouteAssetDownloaderTest {
 	private static final String FINGERPRINT = "f".repeat(64);
@@ -114,6 +115,43 @@ public final class ClientRouteAssetDownloaderTest {
 
 		downloader.cancelAll();
 		Assertions.assertThrows(CancellationException.class, future::join);
+	}
+
+	@Test
+	public void cancelledHalfOpenProbeIsReleasedForTheNextRequest() throws Exception {
+		final ClientRouteAssetUrlPolicy policy = publicPolicy();
+		final AtomicLong now = new AtomicLong();
+		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
+		for (int index = 0; index < OriginCircuitBreaker.FAILURE_THRESHOLD; index++) {
+			Assertions.assertTrue(breaker.allow("https://cdn.example:443"));
+			breaker.onFailure("https://cdn.example:443");
+		}
+		now.set(breaker.retryAtMillis("https://cdn.example:443"));
+		final AtomicBoolean current = new AtomicBoolean(true);
+		executor = Executors.newSingleThreadExecutor();
+		final ClientRouteAssetDownloader downloader = new ClientRouteAssetDownloader(
+				cache(),
+				executor,
+				target -> new ClientRouteAssetDownloader.TransportResponse(200, -1, null, new InputStream() {
+					private int reads;
+
+					@Override
+					public int read() {
+						if (reads++ == 0) {
+							current.set(false);
+							return 1;
+						}
+						return -1;
+					}
+				}),
+				() -> { },
+				ClientRouteAssetDownloader.PacketFallbackTransport.DISABLED,
+				1,
+				breaker
+		);
+
+		Assertions.assertThrows(Exception.class, () -> downloader.download(request(policy, "cancelled-probe", new byte[]{1}, 1, 8, current::get)).get(5, TimeUnit.SECONDS));
+		Assertions.assertTrue(breaker.allow("https://cdn.example:443"), "a cancellation must not permanently reserve the half-open probe");
 	}
 
 	@Test

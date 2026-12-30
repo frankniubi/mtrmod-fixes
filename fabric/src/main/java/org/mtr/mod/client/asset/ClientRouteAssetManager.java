@@ -415,6 +415,7 @@ public final class ClientRouteAssetManager {
 			return;
 		}
 		if (state != ClientRouteAssetSession.State.READY && state != ClientRouteAssetSession.State.LOCAL_FALLBACK && state != ClientRouteAssetSession.State.DISABLED) return;
+		if (downloader != null) downloader.onRevisionNotice();
 		beginIncrementalRefresh(targetRevision);
 	}
 
