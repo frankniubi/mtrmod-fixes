@@ -1,11 +1,14 @@
 package org.mtr.mod.client.asset;
 
+import org.mtr.mapping.holder.ClientPlayerEntity;
 import org.mtr.mapping.holder.MinecraftClient;
+import org.mtr.mapping.holder.Text;
 import org.mtr.mapping.holder.NativeImage;
 import org.mtr.mapping.holder.Screen;
 import org.mtr.mapping.holder.ClientWorld;
 import org.mtr.mapping.holder.World;
 import org.mtr.mapping.mapper.MinecraftClientHelper;
+import org.mtr.mapping.mapper.TextHelper;
 import org.mtr.mod.Init;
 import org.mtr.mod.InitClient;
 import org.mtr.mod.client.DynamicTextureCache;
@@ -26,6 +29,7 @@ import org.mtr.mod.route.RouteAssetType;
 import org.mtr.mod.route.RouteAssetVariantPolicy;
 import org.mtr.mod.screen.RouteAssetLoadingScreen;
 
+import javax.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -103,10 +107,21 @@ public final class ClientRouteAssetManager {
 	private long syncStartedMillis;
 	private long missingAssetsSinceMillis;
 	private boolean missingAssetsPlanned;
+	private boolean loadingScreenAllowed;
+	private StatusListener statusListener = StatusListener.NONE;
+	private ClientRouteAssetSession.State reportedState = ClientRouteAssetSession.State.DISCONNECTED;
+	private String syncMode = "";
+	private String syncOrigin = "";
+	private String syncFailure = "";
+	private boolean syncIsRefresh;
+	private int reportedQuarter = -1;
 	private boolean observedRateWindowStarted;
 	private long observedRateWindowStartMillis;
 	private int observedKeysSentInWindow;
 	private Object loadingScreenToken;
+	private final DownloadStallWatchdog downloadWatchdog = new DownloadStallWatchdog();
+	// Generation of a downloader.synchronize() call that has not finished yet, 0 when none
+	private long downloadInFlightGeneration;
 
 	private static final long MAINTENANCE_INTERVAL_MILLIS = 60_000;
 	private static final long DEFAULT_SYNC_TIMEOUT_MILLIS = 30_000;
@@ -185,6 +200,7 @@ public final class ClientRouteAssetManager {
 			return;
 		}
 		diskCacheEpoch = diskCache.advanceSessionEpoch();
+		if (downloader != null) downloader.resetOriginHealth();
 		try {
 			settings = Objects.requireNonNull(settingsSupplier.get(), "settingsSupplier returned null");
 		} catch (RuntimeException exception) {
@@ -194,6 +210,7 @@ public final class ClientRouteAssetManager {
 			return;
 		}
 		final boolean eligible = !this.multiplayerAddress.isEmpty() && settings.getResolution() <= 3;
+		if (settings.getResolution() > 3) syncFailure = "dynamic texture resolution above 3 is always rendered locally";
 		final long generation = session.join(settings.isEnabled(), eligible, clock.getAsLong());
 		startPacketFallbackGeneration(generation, newPacketConnection);
 		if (!session.isCurrent(generation) || session.getState() != ClientRouteAssetSession.State.NEGOTIATING) return;
@@ -262,16 +279,21 @@ public final class ClientRouteAssetManager {
 		Objects.requireNonNull(payload, "payload");
 		final long generation = session.getGeneration();
 		if (!available || !session.isCurrent(generation) || session.getState() != ClientRouteAssetSession.State.NEGOTIATING || payload.getRequestNonce() != generation) return;
+		syncIsRefresh = !pendingRefreshRevision.isEmpty();
+		syncOrigin = payload.getPublicBaseUrl().isEmpty() ? "http://" + multiplayerAddress.replaceFirst(":\\d+$", "") + ":" + payload.getOriginPort() : payload.getPublicBaseUrl();
 		if (settings == null || payload.getRendererVersion() != RouteAssetProtocol.RENDERER_VERSION || !settings.getResourceFingerprint().equals(payload.getResourceFingerprint())) {
+			syncFailure = settings != null && payload.getRendererVersion() == RouteAssetProtocol.RENDERER_VERSION ? "resource pack fingerprint differs from the server" : "renderer version differs from the server";
 			restorePreviousOrFallback(generation);
 			return;
 		}
 
+		syncMode = payload.getMode().name();
 		if (payload.getMode() == RouteAssetNegotiation.Mode.DISABLED) {
 			if (activeManifest != null) restorePreviousOrFallback(generation); else session.disable(generation);
 			return;
 		}
 		if (payload.getMode() == RouteAssetNegotiation.Mode.FALLBACK) {
+			syncFailure = "server: " + payload.getFallbackReason();
 			restorePreviousOrFallback(generation);
 			return;
 		}
@@ -280,8 +302,8 @@ public final class ClientRouteAssetManager {
 			currentServerId = UUID.fromString(payload.getServerId()).toString();
 			if (payload.getMode() == RouteAssetNegotiation.Mode.UNCHANGED) {
 				if (!session.beginCacheValidation(generation)) return;
-				syncStartedMillis = clock.getAsLong();
-				scheduleUnchangedValidation(generation, diskCacheEpoch, payload, settings, multiplayerAddress);
+				markSyncStarted();
+				scheduleUnchangedValidation(generation, diskCacheEpoch, payload, settings, multiplayerAddress, activeManifest);
 				return;
 			}
 			if (payload.getMode() != RouteAssetNegotiation.Mode.DIFF && payload.getMode() != RouteAssetNegotiation.Mode.SNAPSHOT) {
@@ -290,8 +312,10 @@ public final class ClientRouteAssetManager {
 			}
 			requireCanonicalDocumentPath(payload);
 			if (!session.beginSync(generation, payload.getDocumentHash())) return;
-			syncStartedMillis = clock.getAsLong();
-			final DocumentRequest request = new DocumentRequest(generation, payload, multiplayerAddress);
+			markSyncStarted();
+			// Only a cold join (no usable local revision) blocks behind the loading screen; diffs and in-game refreshes download silently
+			loadingScreenAllowed = payload.getMode() == RouteAssetNegotiation.Mode.SNAPSHOT && pendingRefreshRevision.isEmpty();
+			final DocumentRequest request = new DocumentRequest(generation, payload, multiplayerAddress, activeManifest);
 			if (downloader == null) {
 				scheduleAssociation(generation, multiplayerAddress, currentServerId);
 				documentRequestHandler.accept(request);
@@ -299,11 +323,12 @@ public final class ClientRouteAssetManager {
 				startDownload(request, settings);
 			}
 		} catch (RuntimeException exception) {
+			syncFailure = rootMessage(exception);
 			restorePreviousOrFallback(generation);
 		}
 	}
 
-	private void scheduleUnchangedValidation(long generation, long expectedCacheEpoch, PacketRouteAssetManifest.ManifestPayload payload, Settings settingsSnapshot, String address) {
+	private void scheduleUnchangedValidation(long generation, long expectedCacheEpoch, PacketRouteAssetManifest.ManifestPayload payload, Settings settingsSnapshot, String address, @Nullable RouteAssetManifest inMemoryManifest) {
 		try {
 			maintenanceExecutor.execute(() -> {
 				if (!session.isCurrent(generation)) return;
@@ -311,7 +336,8 @@ public final class ClientRouteAssetManager {
 				boolean valid = false;
 				try {
 					diskCache.associate(address, payload.getServerId());
-					manifest = diskCache.loadManifest(payload.getServerId()).orElse(null);
+					// Rejoins and variant changes already hold this revision in memory; only a fresh launch parses it from disk
+					manifest = inMemoryManifest != null && inMemoryManifest.getRevision().equals(payload.getAuthoritativeRevision()) ? inMemoryManifest : diskCache.loadManifest(payload.getServerId()).orElse(null);
 					valid = manifest != null && manifest.getRevision().equals(payload.getAuthoritativeRevision()) && diskCache.hasEveryObject(manifest, settingsSnapshot.getResolution(), settingsSnapshot.getLanguage());
 				} catch (IOException | RuntimeException ignored) {
 				}
@@ -336,9 +362,12 @@ public final class ClientRouteAssetManager {
 			setActiveManifest(Objects.requireNonNull(manifest, "validated manifest"));
 			pendingRefreshRevision = "";
 			nextMaintenanceMillis = clock.getAsLong() + MAINTENANCE_INTERVAL_MILLIS;
-		} else if (activeManifest == null) {
-			pinnedHashes = Collections.emptySet();
-			setActiveManifest(null);
+		} else {
+			syncFailure = "cached route textures are missing or corrupt";
+			if (activeManifest == null) {
+				pinnedHashes = Collections.emptySet();
+				setActiveManifest(null);
+			}
 		}
 		pendingRefreshRevision = "";
 		final boolean completed = session.complete(generation, valid || activeManifest != null);
@@ -361,13 +390,21 @@ public final class ClientRouteAssetManager {
 
 	public synchronized void tick(long nowMillis) {
 		packetFallbackReceiver.expireIncomplete();
-		if (session.tick(nowMillis) && activeManifest != null) session.completeAuthorized(session.getGeneration());
+		if (session.tick(nowMillis)) {
+			syncFailure = "no route texture response from the server";
+			if (activeManifest != null) session.completeAuthorized(session.getGeneration());
+		}
 		if (session.getState() == ClientRouteAssetSession.State.SYNCING) {
-			final long timeoutMillis = settings == null ? DEFAULT_SYNC_TIMEOUT_MILLIS : settings.getStartupTimeoutMillis();
-			if (nowMillis >= saturatingAdd(syncStartedMillis, timeoutMillis)) {
+			final long graceMillis = settings == null ? DEFAULT_SYNC_TIMEOUT_MILLIS : settings.getStartupTimeoutMillis();
+			if (downloader != null) downloadWatchdog.sample(nowMillis, downloader.getReceivedBytes(), progress.getCompletedObjects(), downloader.isTransferring());
+			final DownloadStallWatchdog.Verdict verdict = downloadWatchdog.verdict(nowMillis, graceMillis);
+			if (verdict != DownloadStallWatchdog.Verdict.WAIT) {
+				syncFailure = verdict == DownloadStallWatchdog.Verdict.NO_PROGRESS
+						? "no data received in " + graceMillis / 1000 + " s; continuing in the background"
+						: "download stalled for " + DownloadStallWatchdog.STALL_MILLIS / 1000 + " s; continuing in the background";
 				restorePreviousOrFallback(session.getGeneration());
 				closeLoadingScreen();
-			} else if (missingAssetsPlanned && loadingScreenToken == null && nowMillis >= saturatingAdd(missingAssetsSinceMillis, RouteAssetProtocol.LOADING_SCREEN_DELAY_MILLIS) && loadingScreenController.canOpen()) {
+			} else if (loadingScreenAllowed && missingAssetsPlanned && loadingScreenToken == null && nowMillis >= saturatingAdd(missingAssetsSinceMillis, RouteAssetProtocol.LOADING_SCREEN_DELAY_MILLIS) && loadingScreenController.canOpen()) {
 				loadingScreenToken = loadingScreenController.open(this::getProgress);
 			}
 		} else if (session.getState() != ClientRouteAssetSession.State.SYNCING) {
@@ -392,7 +429,40 @@ public final class ClientRouteAssetManager {
 				maintenanceQueued.set(false);
 			}
 		}
+		reportStatus(nowMillis);
 		flushObservedKeys(nowMillis);
+	}
+
+	private void reportStatus(long nowMillis) {
+		statusListener.tick();
+		final ClientRouteAssetSession.State state = session.getState();
+		final long elapsedMillis = syncStartedMillis == 0 ? 0 : Math.max(0, nowMillis - syncStartedMillis);
+		if (state == ClientRouteAssetSession.State.SYNCING && progress.getTotalObjects() > 0) {
+			final int quarter = progress.getCompletedObjects() * 4 / progress.getTotalObjects();
+			if (quarter > reportedQuarter && quarter < 4) {
+				reportedQuarter = quarter;
+				statusListener.onStatus(new Status(quarter == 0 ? Status.Kind.STARTED : Status.Kind.PROGRESS, syncMode, syncIsRefresh, "", progress, elapsedMillis, syncOrigin, ""));
+			}
+		}
+		if (state == reportedState) return;
+		reportedState = state;
+		// Single player never negotiates; nothing to report
+		if (multiplayerAddress.isEmpty()) return;
+		final String revision = activeManifest == null ? "" : activeManifest.getRevision();
+		if (state == ClientRouteAssetSession.State.READY) {
+			statusListener.onStatus(new Status(Status.Kind.READY, syncMode, syncIsRefresh, revision, progress, elapsedMillis, syncOrigin, syncFailure));
+		} else if (state == ClientRouteAssetSession.State.LOCAL_FALLBACK) {
+			statusListener.onStatus(new Status(Status.Kind.LOCAL_FALLBACK, syncMode, syncIsRefresh, revision, progress, elapsedMillis, syncOrigin, syncFailure.isEmpty() ? "unknown" : syncFailure));
+		} else if (state == ClientRouteAssetSession.State.DISABLED) {
+			statusListener.onStatus(new Status(Status.Kind.DISABLED, syncMode, syncIsRefresh, revision, progress, elapsedMillis, syncOrigin, ""));
+		}
+	}
+
+	private static String rootMessage(Throwable throwable) {
+		Throwable current = throwable;
+		while (current.getCause() != null && current.getCause() != current) current = current.getCause();
+		final String message = current.getMessage();
+		return current.getClass().getSimpleName() + (message == null || message.isEmpty() ? "" : ": " + message);
 	}
 
 	public synchronized void onVariantChanged() {
@@ -410,7 +480,8 @@ public final class ClientRouteAssetManager {
 		final ClientRouteAssetSession.State state = session.getState();
 		if (!available || settings == null || !settings.isEnabled() || connectionNonce != session.getGeneration()) return;
 		if (targetRevision.equals(pendingRefreshRevision) || targetRevision.equals(deferredRefreshRevision) || activeManifest != null && targetRevision.equals(activeManifest.getRevision())) return;
-		if (state == ClientRouteAssetSession.State.NEGOTIATING || state == ClientRouteAssetSession.State.SYNCING) {
+		// A download that fell back to the background keeps running; restarting it would throw away its progress
+		if (state == ClientRouteAssetSession.State.NEGOTIATING || state == ClientRouteAssetSession.State.SYNCING || downloadInFlightGeneration == session.getGeneration()) {
 			deferredRefreshRevision = targetRevision;
 			return;
 		}
@@ -425,6 +496,7 @@ public final class ClientRouteAssetManager {
 		resetSyncUi();
 		pendingRefreshRevision = targetRevision;
 		final boolean eligible = !multiplayerAddress.isEmpty() && settings.getResolution() <= 3;
+		if (settings.getResolution() > 3) syncFailure = "dynamic texture resolution above 3 is always rendered locally";
 		final long generation = session.join(true, eligible, clock.getAsLong());
 		startPacketFallbackGeneration(generation, false);
 		if (session.getState() == ClientRouteAssetSession.State.NEGOTIATING) scheduleHello(generation, multiplayerAddress, settings);
@@ -560,11 +632,16 @@ public final class ClientRouteAssetManager {
 		this.gpuCache = Objects.requireNonNull(gpuCache, "gpuCache");
 	}
 
+	void installStatusListener(StatusListener statusListener) {
+		this.statusListener = Objects.requireNonNull(statusListener, "statusListener");
+	}
+
 	void installLoadingScreenController(LoadingScreenController loadingScreenController) {
 		this.loadingScreenController = Objects.requireNonNull(loadingScreenController, "loadingScreenController");
 	}
 
 	private void cancelDocumentWork() {
+		downloadInFlightGeneration = 0;
 		if (downloader != null) downloader.cancelAll();
 		try {
 			documentWorkCanceller.run();
@@ -605,6 +682,7 @@ public final class ClientRouteAssetManager {
 
 	private void startDownload(DocumentRequest request, Settings settingsSnapshot) {
 		final long generation = request.getGeneration();
+		downloadInFlightGeneration = generation;
 		downloader.synchronize(
 				request,
 				settingsSnapshot.getResolution(),
@@ -621,7 +699,12 @@ public final class ClientRouteAssetManager {
 
 					@Override
 					public void completed(int completedObjects, int totalObjects) {
-						dispatchClient(generation, () -> updateDownloadProgress(generation, completedObjects, totalObjects));
+						completed(completedObjects, totalObjects, 0);
+					}
+
+					@Override
+					public void completed(int completedObjects, int totalObjects, long downloadedBytes) {
+						dispatchClient(generation, () -> updateDownloadProgress(generation, completedObjects, totalObjects, downloadedBytes));
 					}
 				}
 		).whenComplete((result, throwable) -> dispatchClient(generation, () -> finishDownload(generation, result, throwable)));
@@ -637,11 +720,16 @@ public final class ClientRouteAssetManager {
 	}
 
 	synchronized void updateDownloadProgress(long generation, int completedObjects, int totalObjects) {
+		updateDownloadProgress(generation, completedObjects, totalObjects, 0);
+	}
+
+	synchronized void updateDownloadProgress(long generation, int completedObjects, int totalObjects, long downloadedBytes) {
 		if (!session.isCurrent(generation)) return;
-		progress = new Progress(Math.max(progress.getCompletedObjects(), completedObjects), totalObjects);
+		progress = new Progress(Math.max(progress.getCompletedObjects(), completedObjects), totalObjects, Math.max(progress.getDownloadedBytes(), downloadedBytes));
 	}
 
 	private synchronized void finishDownload(long generation, ClientRouteAssetDownloader.SyncResult result, Throwable throwable) {
+		if (downloadInFlightGeneration == generation) downloadInFlightGeneration = 0;
 		if (!session.isCurrent(generation)) return;
 		if (throwable == null && result != null) {
 			pinnedHashes = result.getActiveHashes();
@@ -650,15 +738,22 @@ public final class ClientRouteAssetManager {
 			nextMaintenanceMillis = clock.getAsLong() + MAINTENANCE_INTERVAL_MILLIS;
 			if (session.getState() == ClientRouteAssetSession.State.SYNCING || session.getState() == ClientRouteAssetSession.State.LOCAL_FALLBACK) session.completeAuthorized(generation);
 		} else if (session.getState() == ClientRouteAssetSession.State.SYNCING && activeManifest == null) {
+			if (throwable != null) syncFailure = rootMessage(throwable);
 			pinnedHashes = Collections.emptySet();
 			setActiveManifest(null);
 			session.complete(generation, false);
 		} else if (session.getState() == ClientRouteAssetSession.State.SYNCING) {
+			if (throwable != null) syncFailure = rootMessage(throwable);
 			pendingRefreshRevision = "";
 			session.complete(generation, true);
 		}
 		closeLoadingScreen();
 		startDeferredRefreshIfNeeded();
+	}
+
+	private void markSyncStarted() {
+		syncStartedMillis = clock.getAsLong();
+		downloadWatchdog.start(syncStartedMillis, downloader == null ? 0 : downloader.getReceivedBytes());
 	}
 
 	private void closeLoadingScreen() {
@@ -671,9 +766,16 @@ public final class ClientRouteAssetManager {
 	private void resetSyncUi() {
 		progress = Progress.EMPTY;
 		syncStartedMillis = 0;
+		downloadWatchdog.stop();
 		missingAssetsSinceMillis = 0;
 		missingAssetsPlanned = false;
+		loadingScreenAllowed = false;
 		loadingScreenToken = null;
+		syncMode = "";
+		syncOrigin = "";
+		syncFailure = "";
+		syncIsRefresh = false;
+		reportedQuarter = -1;
 	}
 
 	private static long saturatingAdd(long value, long increment) {
@@ -709,7 +811,7 @@ public final class ClientRouteAssetManager {
 	}
 
 	private void startDeferredRefreshIfNeeded() {
-		if (deferredRefreshRevision.isEmpty()) return;
+		if (deferredRefreshRevision.isEmpty() || downloadInFlightGeneration == session.getGeneration()) return;
 		final String revision = deferredRefreshRevision;
 		deferredRefreshRevision = "";
 		if (activeManifest == null || !revision.equals(activeManifest.getRevision())) beginIncrementalRefresh(revision);
@@ -836,7 +938,12 @@ public final class ClientRouteAssetManager {
 			}
 			requireCurrentGeneration(expectedGeneration);
 			if (bytes.length == 0 || bytes.length > RouteAssetProtocol.MAX_PNG_BYTES) throw new IOException("Route asset PNG exceeds its byte limit");
-			if (!RouteAssetHash.sha256(bytes).equals(contentHash)) throw new IOException("Route asset PNG hash changed after cache validation");
+			if (!RouteAssetHash.sha256(bytes).equals(contentHash)) {
+				// Syncs only check presence, so this is where a damaged object is caught; drop it so the next sync downloads it again
+				diskCache.discardCorruptPng(contentHash);
+				throw new IOException("Route asset PNG hash changed after cache validation");
+			}
+			diskCache.touchPng(contentHash);
 
 			final ByteBuffer byteBuffer = ByteBuffer.allocateDirect(bytes.length);
 			byteBuffer.put(bytes);
@@ -957,6 +1064,7 @@ public final class ClientRouteAssetManager {
 			manager.installDownloader(ClientRouteAssetDownloader.withPacketFallback(manager.diskCache, createDownloadExecutor(downloadConcurrency), manager::requestPacketFallback, downloadConcurrency));
 			manager.installGpuCache(new ClientRouteAssetGpuCache<>(manager.correlateDecodeGeneration(createDecodeExecutor()), manager::decodeRouteTexture, manager::registerRouteTexture, System::nanoTime, RouteAssetProtocol.DEFAULT_GPU_CACHE_BYTES));
 			manager.installLoadingScreenController(new MinecraftLoadingScreenController());
+			manager.installStatusListener(new MinecraftStatusListener());
 		}
 		return manager;
 	}
@@ -1117,17 +1225,24 @@ public final class ClientRouteAssetManager {
 		private static final Progress EMPTY = new Progress(0, 0);
 		private final int completedObjects;
 		private final int totalObjects;
+		private final long downloadedBytes;
 
 		private Progress(int completedObjects, int totalObjects) {
-			if (completedObjects < 0 || totalObjects < 0 || completedObjects > totalObjects) throw new IllegalArgumentException("Invalid route asset progress");
+			this(completedObjects, totalObjects, 0);
+		}
+
+		private Progress(int completedObjects, int totalObjects, long downloadedBytes) {
+			if (completedObjects < 0 || totalObjects < 0 || completedObjects > totalObjects || downloadedBytes < 0) throw new IllegalArgumentException("Invalid route asset progress");
 			this.completedObjects = completedObjects;
 			this.totalObjects = totalObjects;
+			this.downloadedBytes = downloadedBytes;
 		}
 
 		public static Progress empty() { return EMPTY; }
 
 		public int getCompletedObjects() { return completedObjects; }
 		public int getTotalObjects() { return totalObjects; }
+		public long getDownloadedBytes() { return downloadedBytes; }
 		public float getFraction() { return totalObjects == 0 ? 0 : (float) completedObjects / totalObjects; }
 	}
 
@@ -1235,6 +1350,123 @@ public final class ClientRouteAssetManager {
 		}
 	}
 
+	private static final class MinecraftStatusListener implements StatusListener {
+
+		private final List<String> pendingChat = new ArrayList<>();
+
+		@Override
+		public void onStatus(Status status) {
+			Init.LOGGER.info(status.toLogLine());
+			final String message = status.toChatMessage();
+			if (message != null && pendingChat.size() < 16) pendingChat.add(message);
+			tick();
+		}
+
+		@Override
+		public void tick() {
+			if (pendingChat.isEmpty()) return;
+			// Early join statuses can arrive before the player entity exists
+			final ClientPlayerEntity player = MinecraftClient.getInstance().getPlayerMapped();
+			if (player == null) return;
+			for (final String message : pendingChat) player.sendMessage(new Text(TextHelper.literal(message).data), false);
+			pendingChat.clear();
+		}
+	}
+
+	public interface StatusListener {
+		StatusListener NONE = status -> { };
+
+		void onStatus(Status status);
+
+		default void tick() {
+		}
+	}
+
+	/** One user-visible route texture sync event: where the textures come from and how far the download is. */
+	public static final class Status {
+
+		public enum Kind { STARTED, PROGRESS, READY, LOCAL_FALLBACK, DISABLED }
+
+		private static final String PREFIX = "§7[MTR 路线贴图]§r ";
+		private static final int REFRESH_PROGRESS_MIN_OBJECTS = 100;
+
+		private final Kind kind;
+		private final String mode;
+		private final boolean refresh;
+		private final String revision;
+		private final int completedObjects;
+		private final int totalObjects;
+		private final long downloadedBytes;
+		private final long elapsedMillis;
+		private final String origin;
+		private final String reason;
+
+		Status(Kind kind, String mode, boolean refresh, String revision, Progress progress, long elapsedMillis, String origin, String reason) {
+			this.kind = Objects.requireNonNull(kind, "kind");
+			this.mode = mode;
+			this.refresh = refresh;
+			this.revision = revision;
+			completedObjects = progress.getCompletedObjects();
+			totalObjects = progress.getTotalObjects();
+			downloadedBytes = progress.getDownloadedBytes();
+			this.elapsedMillis = elapsedMillis;
+			this.origin = origin;
+			this.reason = reason;
+		}
+
+		public Kind getKind() { return kind; }
+		public String getMode() { return mode; }
+		public boolean isRefresh() { return refresh; }
+		public int getCompletedObjects() { return completedObjects; }
+		public int getTotalObjects() { return totalObjects; }
+		public String getReason() { return reason; }
+
+		public String toLogLine() {
+			return String.format("route_texture side=client event=%s mode=%s refresh=%s revision=%s completed=%d total=%d bytes=%d elapsed_ms=%d origin=%s reason=\"%s\"",
+					kind.name().toLowerCase(java.util.Locale.ROOT), mode.isEmpty() ? "-" : mode, refresh, revision.isEmpty() ? "-" : revision, completedObjects, totalObjects, downloadedBytes, elapsedMillis, origin.isEmpty() ? "-" : origin, reason);
+		}
+
+		/** Returns null when the event should only be logged (quiet background refreshes). */
+		public String toChatMessage() {
+			final String shortRevision = revision.length() > 8 ? revision.substring(0, 8) : revision;
+			switch (kind) {
+				case STARTED:
+					if (refresh && totalObjects < REFRESH_PROGRESS_MIN_OBJECTS) return null;
+					return PREFIX + String.format("开始下载 %d 张路线贴图%s · 来源 %s", totalObjects, refresh ? "（后台更新）" : "", hostOf(origin));
+				case PROGRESS:
+					if (refresh && totalObjects < REFRESH_PROGRESS_MIN_OBJECTS) return null;
+					return PREFIX + String.format("下载中 %d / %d (%d%%) · %s · %s/s", completedObjects, totalObjects, totalObjects == 0 ? 0 : completedObjects * 100 / totalObjects, formatBytes(downloadedBytes), formatBytes(elapsedMillis <= 0 ? 0 : downloadedBytes * 1000D / elapsedMillis));
+				case READY:
+					if (refresh && completedObjects == 0 && reason.isEmpty()) return null;
+					final String detail;
+					if ("UNCHANGED".equals(mode)) detail = "本地缓存已是最新，无需下载";
+					else if (completedObjects == 0) detail = "无需下载新文件";
+					else detail = String.format("已下载 %d 张 (%s, %.1f 秒)", completedObjects, formatBytes(downloadedBytes), elapsedMillis / 1000D);
+					return PREFIX + "§a✔ 正在使用服务器贴图§r · " + detail + " · rev " + shortRevision + (reason.isEmpty() ? "" : " §7(期间: " + reason + ")");
+				case LOCAL_FALLBACK:
+					return PREFIX + "§c✘ 未使用服务器贴图，改为本地渲染§r: " + reason;
+				case DISABLED:
+				default:
+					return PREFIX + ("DISABLED".equals(mode) ? "服务器未开启路线贴图下发，使用本地渲染" : "客户端设置已关闭服务器路线贴图，使用本地渲染");
+			}
+		}
+
+		private static String hostOf(String origin) {
+			try {
+				final String host = URI.create(origin).getHost();
+				return host == null ? origin : host;
+			} catch (IllegalArgumentException exception) {
+				return origin;
+			}
+		}
+
+		static String formatBytes(double bytes) {
+			if (bytes >= 1024 * 1024) return String.format("%.1f MB", bytes / (1024 * 1024));
+			if (bytes >= 1024) return String.format("%.0f KB", bytes / 1024);
+			return String.format("%.0f B", bytes);
+		}
+	}
+
 	public interface LoadingScreenController {
 		LoadingScreenController NONE = new LoadingScreenController() {
 			@Override public boolean canOpen() { return false; }
@@ -1253,18 +1485,30 @@ public final class ClientRouteAssetManager {
 		private final long generation;
 		private final PacketRouteAssetManifest.ManifestPayload payload;
 		private final String multiplayerAddress;
+		@Nullable
+		private final RouteAssetManifest parentHint;
 		private ClientRouteAssetUrlPolicy urlPolicy;
 		private ClientRouteAssetUrlPolicy.ResolvedTarget documentTarget;
 
 		private DocumentRequest(long generation, PacketRouteAssetManifest.ManifestPayload payload, String multiplayerAddress) {
+			this(generation, payload, multiplayerAddress, null);
+		}
+
+		private DocumentRequest(long generation, PacketRouteAssetManifest.ManifestPayload payload, String multiplayerAddress, @Nullable RouteAssetManifest parentHint) {
 			this.generation = generation;
 			this.payload = payload;
 			this.multiplayerAddress = multiplayerAddress;
+			this.parentHint = parentHint;
 		}
 
 		public long getGeneration() { return generation; }
 		public PacketRouteAssetManifest.ManifestPayload getPayload() { return payload; }
 		public String getMultiplayerAddress() { return multiplayerAddress; }
+		/**
+		 * The manifest already in memory; the downloader uses it as the diff parent when the revisions match instead of re-reading it from disk.
+		 */
+		@Nullable
+		public RouteAssetManifest getParentHint() { return parentHint; }
 		public synchronized ClientRouteAssetUrlPolicy getUrlPolicy() {
 			resolveDocumentTarget();
 			return urlPolicy;

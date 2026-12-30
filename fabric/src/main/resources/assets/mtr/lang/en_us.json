@@ -560,6 +560,7 @@
 	"key.mtr.debug_cycle_positive": "Cycle Debug Category (Forwards)",
 	"key.mtr.lift_menu": "Open Lift / Elevator Floor Selection",
 	"key.mtr.train_accelerate": "Accelerate Vehicle",
+	"key.mtr.vehicle_sit": "Sit Down / Stand Up While Riding",
 	"key.mtr.train_brake": "Brake Vehicle",
 	"key.mtr.train_toggle_doors": "Toggle Doors",
 	"lift.mtr.default_transparent": "Default Lift (Transparent)",

@@ -131,6 +131,8 @@ public final class ClientRouteAssetSessionTest {
 				maintenanceExecutor
 		);
 
+		final List<ClientRouteAssetManager.Status> statuses = new ArrayList<>();
+		manager.installStatusListener(statuses::add);
 		manager.onJoin(address);
 		Assertions.assertEquals(ClientRouteAssetManager.RouteTextureState.PENDING, manager.lookupRouteTexture(mappedKey).getState());
 		manager.handleManifest(payload(RouteAssetNegotiation.Mode.UNCHANGED, serverId, manifest.getRevision(), "", FINGERPRINT, hellos.get(0).getRequestNonce()));
@@ -139,14 +141,26 @@ public final class ClientRouteAssetSessionTest {
 
 		maintenanceExecutor.runNext();
 		Assertions.assertEquals(ClientRouteAssetSession.State.READY, manager.getState());
+		manager.tick(100);
+		Assertions.assertEquals(1, statuses.size());
+		Assertions.assertEquals(ClientRouteAssetManager.Status.Kind.READY, statuses.get(0).getKind());
+		Assertions.assertEquals("UNCHANGED", statuses.get(0).getMode());
+		Assertions.assertTrue(statuses.get(0).toChatMessage().contains("本地缓存已是最新"), "a cached server must say it is using server textures without downloading");
+		manager.tick(101);
+		Assertions.assertEquals(1, statuses.size(), "a status is reported once per transition");
 		Assertions.assertEquals(ClientRouteAssetManager.RouteTextureState.PENDING, manager.lookupRouteTexture(mappedKey).getState(), "a mapped hash remains a placeholder until the GPU cache makes it resident");
 		Assertions.assertEquals(ClientRouteAssetManager.RouteTextureState.LOCAL, manager.lookupRouteTexture(absentKey).getState());
 
 		manager.onDisconnect();
 		Assertions.assertEquals(ClientRouteAssetManager.RouteTextureState.LOCAL, manager.lookupRouteTexture(mappedKey).getState());
 		final ClientRouteAssetManager highResolution = manager(cache, new AtomicLong(), 4, FINGERPRINT, new ArrayList<>(), new ArrayList<>());
+		final List<ClientRouteAssetManager.Status> highResolutionStatuses = new ArrayList<>();
+		highResolution.installStatusListener(highResolutionStatuses::add);
 		highResolution.onJoin(address);
 		Assertions.assertEquals(ClientRouteAssetSession.State.LOCAL_FALLBACK, highResolution.getState());
+		highResolution.tick(0);
+		Assertions.assertEquals(ClientRouteAssetManager.Status.Kind.LOCAL_FALLBACK, highResolutionStatuses.get(0).getKind());
+		Assertions.assertTrue(highResolutionStatuses.get(0).getReason().contains("resolution"));
 		Assertions.assertEquals(ClientRouteAssetManager.RouteTextureState.LOCAL, highResolution.lookupRouteTexture(mappedKey).getState());
 	}
 
@@ -336,10 +350,16 @@ public final class ClientRouteAssetSessionTest {
 		Assertions.assertTrue(requests.isEmpty());
 		cache.admitPng(hash, PNG);
 		Files.write(cache.pathForPng(hash), new byte[]{1, 2, 3});
+		// Joins only check presence; the decode that meets the damaged object discards it, and the next join falls back
 		final ClientRouteAssetManager corrupt = manager(cache, clock, 2, FINGERPRINT, new ArrayList<>(), requests);
 		corrupt.onJoin(address);
 		corrupt.handleManifest(payload(RouteAssetNegotiation.Mode.UNCHANGED, serverId, manifest.getRevision(), "", FINGERPRINT));
-		Assertions.assertEquals(ClientRouteAssetSession.State.LOCAL_FALLBACK, corrupt.getState());
+		Assertions.assertEquals(ClientRouteAssetSession.State.READY, corrupt.getState());
+		Assertions.assertTrue(cache.discardCorruptPng(hash));
+		final ClientRouteAssetManager discarded = manager(cache, clock, 2, FINGERPRINT, new ArrayList<>(), requests);
+		discarded.onJoin(address);
+		discarded.handleManifest(payload(RouteAssetNegotiation.Mode.UNCHANGED, serverId, manifest.getRevision(), "", FINGERPRINT));
+		Assertions.assertEquals(ClientRouteAssetSession.State.LOCAL_FALLBACK, discarded.getState());
 		Assertions.assertTrue(requests.isEmpty());
 
 		final List<org.mtr.mod.route.RouteAssetHello> highResolutionHellos = new ArrayList<>();

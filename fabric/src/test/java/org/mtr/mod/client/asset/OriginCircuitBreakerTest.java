@@ -16,14 +16,10 @@ public final class OriginCircuitBreakerTest {
 		final AtomicLong now = new AtomicLong(1_000);
 		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
 
-		for (int i = 0; i < 3; i++) {
-			Assertions.assertTrue(breaker.allow(ORIGIN));
-			breaker.onFailure(ORIGIN);
-		}
+		Assertions.assertEquals(36_000, tripAndReadRetry(breaker, now));
 		Assertions.assertFalse(breaker.allow(ORIGIN));
-		Assertions.assertEquals(6_000, breaker.retryAtMillis(ORIGIN));
 
-		now.set(6_000);
+		now.set(36_000);
 		Assertions.assertTrue(breaker.allow(ORIGIN));
 		Assertions.assertFalse(breaker.allow(ORIGIN));
 		breaker.onSuccess(ORIGIN);
@@ -35,19 +31,19 @@ public final class OriginCircuitBreakerTest {
 		final AtomicLong now = new AtomicLong();
 		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
 
-		Assertions.assertEquals(5_000, tripAndReadRetry(breaker, now));
-		now.set(5_000);
+		Assertions.assertEquals(35_000, tripAndReadRetry(breaker, now));
+		now.set(35_000);
 		Assertions.assertTrue(breaker.allow(ORIGIN));
 		breaker.onFailure(ORIGIN);
-		Assertions.assertEquals(15_000, breaker.retryAtMillis(ORIGIN));
+		Assertions.assertEquals(45_000, breaker.retryAtMillis(ORIGIN));
 
-		now.set(15_000);
+		now.set(45_000);
 		Assertions.assertTrue(breaker.allow(ORIGIN));
 		breaker.onFailure(ORIGIN);
-		Assertions.assertEquals(35_000, breaker.retryAtMillis(ORIGIN));
+		Assertions.assertEquals(65_000, breaker.retryAtMillis(ORIGIN));
 
 		// Continue probing until the five-minute cap is reached.
-		long expected = 35_000;
+		long expected = 65_000;
 		for (int i = 0; i < 16; i++) {
 			now.set(expected);
 			Assertions.assertTrue(breaker.allow(ORIGIN));
@@ -61,11 +57,11 @@ public final class OriginCircuitBreakerTest {
 	public void jitterIsClampedToTwentyPercent() {
 		final AtomicLong now = new AtomicLong();
 		final OriginCircuitBreaker upper = new OriginCircuitBreaker(now::get, () -> 2D);
-		Assertions.assertEquals(6_000, tripAndReadRetry(upper, now));
+		Assertions.assertEquals(6_000, tripAndReadRetry(upper, now) - now.get());
 
 		final AtomicLong lowerClock = new AtomicLong();
 		final OriginCircuitBreaker lower = new OriginCircuitBreaker(lowerClock::get, () -> 0D);
-		Assertions.assertEquals(4_000, tripAndReadRetry(lower, lowerClock));
+		Assertions.assertEquals(4_000, tripAndReadRetry(lower, lowerClock) - lowerClock.get());
 	}
 
 	@Test
@@ -103,7 +99,58 @@ public final class OriginCircuitBreakerTest {
 		breaker.onAbandoned(ORIGIN);
 
 		Assertions.assertTrue(breaker.allow(ORIGIN));
-		Assertions.assertEquals(5_000, breaker.retryAtMillis(ORIGIN), "abandonment must not extend or reset the scheduled backoff");
+		Assertions.assertEquals(35_000, breaker.retryAtMillis(ORIGIN), "abandonment must not extend or reset the scheduled backoff");
+	}
+
+	@Test
+	public void failuresStayClosedUntilTheStreakSpansTheStallWindow() {
+		final AtomicLong now = new AtomicLong();
+		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
+
+		for (int i = 0; i < 20; i++) {
+			Assertions.assertTrue(breaker.allow(ORIGIN));
+			breaker.onFailure(ORIGIN);
+		}
+		now.set(OriginCircuitBreaker.STALL_MILLIS - 1);
+		breaker.onFailure(ORIGIN);
+		Assertions.assertTrue(breaker.allow(ORIGIN), "a burst of failures inside the stall window must not cut the origin off");
+
+		now.set(OriginCircuitBreaker.STALL_MILLIS);
+		breaker.onFailure(ORIGIN);
+		Assertions.assertFalse(breaker.allow(ORIGIN));
+	}
+
+	@Test
+	public void aSuccessRestartsTheStallWindow() {
+		final AtomicLong now = new AtomicLong();
+		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
+
+		breaker.onFailure(ORIGIN);
+		breaker.onFailure(ORIGIN);
+		now.set(20_000);
+		breaker.onSuccess(ORIGIN);
+		now.set(31_000);
+		breaker.onFailure(ORIGIN);
+		breaker.onFailure(ORIGIN);
+		breaker.onFailure(ORIGIN);
+		Assertions.assertTrue(breaker.allow(ORIGIN), "objects that keep arriving between failures mean the origin is still usable");
+
+		now.set(31_000 + OriginCircuitBreaker.STALL_MILLIS);
+		breaker.onFailure(ORIGIN);
+		Assertions.assertFalse(breaker.allow(ORIGIN));
+	}
+
+	@Test
+	public void resetClosesAnOpenCircuit() {
+		final AtomicLong now = new AtomicLong();
+		final OriginCircuitBreaker breaker = new OriginCircuitBreaker(now::get, () -> 1D);
+		tripAndReadRetry(breaker, now);
+		Assertions.assertFalse(breaker.allow(ORIGIN));
+
+		breaker.reset();
+		Assertions.assertTrue(breaker.allow(ORIGIN));
+		Assertions.assertTrue(breaker.allow(ORIGIN), "a reset circuit is closed, not half-open");
+		Assertions.assertEquals(0, breaker.failureStreak(ORIGIN));
 	}
 
 	@Test
@@ -122,6 +169,7 @@ public final class OriginCircuitBreakerTest {
 
 	private static long tripAndReadRetry(OriginCircuitBreaker breaker, AtomicLong now) {
 		for (int i = 0; i < 3; i++) {
+			if (i == 2) now.addAndGet(OriginCircuitBreaker.STALL_MILLIS);
 			Assertions.assertTrue(breaker.allow(ORIGIN));
 			breaker.onFailure(ORIGIN);
 		}

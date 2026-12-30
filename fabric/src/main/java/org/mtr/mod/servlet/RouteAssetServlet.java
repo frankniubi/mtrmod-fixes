@@ -54,7 +54,8 @@ public final class RouteAssetServlet extends HttpServlet {
 			}
 			final String etag = '"' + hash + '"';
 			response.setHeader("ETag", etag);
-			response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+			// no-transform: clients verify SHA-256, so CDNs must not recompress the bytes (Cloudflare Polish did, 2026-10-09)
+			response.setHeader("Cache-Control", "public, max-age=31536000, immutable, no-transform");
 			if (etag.equals(request.getHeader("If-None-Match"))) {
 				response.setStatus(HttpServletResponse.SC_NOT_MODIFIED);
 				return;

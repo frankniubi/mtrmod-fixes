@@ -40,7 +40,7 @@ public final class RouteAssetServletTest {
 			Assertions.assertEquals("image/png", pngResponse.contentType);
 			Assertions.assertEquals(png.length, pngResponse.contentLength);
 			Assertions.assertEquals('"' + pngHash + '"', pngResponse.etag);
-			Assertions.assertEquals("public, max-age=31536000, immutable", pngResponse.cacheControl);
+			Assertions.assertEquals("public, max-age=31536000, immutable, no-transform", pngResponse.cacheControl);
 
 			final Response jsonResponse = request(port, "/mtr/assets/routes/v1/" + jsonHash.substring(0, 2) + '/' + jsonHash + ".json", null);
 			Assertions.assertEquals(200, jsonResponse.status);

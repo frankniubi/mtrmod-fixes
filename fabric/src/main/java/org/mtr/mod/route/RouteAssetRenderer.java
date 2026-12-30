@@ -123,7 +123,6 @@ public final class RouteAssetRenderer {
 	private static RouteAssetImage generateRouteMap(Context context) {
 		final RouteAssetCanonicalKeyFactory.RouteMapParameters parameters = Objects.requireNonNull(RouteAssetCanonicalKeyFactory.decodeRouteMap(context.key), "Invalid route map key");
 		if (parameters.purpose == RouteMapPurpose.ROUTE_SIGN &&
-				!hasNearbyLabels(context.snapshot) &&
 				parameters.styleMode != RouteSignStyleMode.NORMAL &&
 				parameters.vertical &&
 				!parameters.flip &&
@@ -135,23 +134,10 @@ public final class RouteAssetRenderer {
 				if (layout.isPresent()) return RouteSignCorridorRenderer.render(layout.get(), context.rasterizer, context.sources, context.resolution, context.key.getVariant().getLanguage());
 			}
 		}
-		return generateNormalRouteMap(context);
+		return generateNormalRouteMap(context, parameters.purpose == RouteMapPurpose.ROUTE_SIGN);
 	}
 
-	private static boolean hasNearbyLabels(RouteAssetRenderSnapshot snapshot) {
-		// Corridor tokens currently render station names/icons, not transfer text.
-		// Keep the existing complete map rather than silently dropping nearby labels.
-		for (final RouteAssetRenderSnapshot.Route route : snapshot.getRoutes()) {
-			for (final RouteAssetRenderSnapshot.Station station : route.getStations()) {
-				if (station.getInterchange().getNames().stream().anyMatch(name -> name.startsWith(InterchangeRouteDisplay.NEARBY_DISPLAY_PREFIX))) {
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	private static RouteAssetImage generateNormalRouteMap(Context context) {
+	private static RouteAssetImage generateNormalRouteMap(Context context, boolean branchSameLine) {
 		final List<RouteAssetRenderSnapshot.Route> routeDetails = new ArrayList<>();
 		for (final RouteAssetRenderSnapshot.Route route : context.routes()) if (!route.isTerminating()) routeDetails.add(route);
 		if (routeDetails.isEmpty()) return singlePixelMap(context.snapshot.getTransparentColor() == ARGB_WHITE);
@@ -177,9 +163,13 @@ public final class RouteAssetRenderer {
 		}
 		for (int routeIndex = 0; routeIndex < routeCount; routeIndex++) stationPositions.get(routeIndex).put(0, new StationPosition(0, getLineOffset(context, routeIndex, colorIndices), true));
 		final float[] bounds = new float[3];
-		setup(context, stationPositions, context.snapshot.isFlip() ? stationIdsBefore : stationIdsAfter, colorIndices, bounds, context.snapshot.isFlip(), true);
+		final List<List<Long>> firstSide = context.snapshot.isFlip() ? stationIdsBefore : stationIdsAfter;
+		final List<List<Long>> secondSide = context.snapshot.isFlip() ? stationIdsAfter : stationIdsBefore;
+		if (branchSameLine && branchesDrawFewerStations(firstSide)) setupBranched(context, stationPositions, firstSide, colorIndices, bounds, context.snapshot.isFlip(), true);
+		else setup(context, stationPositions, firstSide, colorIndices, bounds, context.snapshot.isFlip(), true);
 		final float xOffset = bounds[0] + 0.5F;
-		setup(context, stationPositions, context.snapshot.isFlip() ? stationIdsAfter : stationIdsBefore, colorIndices, bounds, !context.snapshot.isFlip(), false);
+		if (branchSameLine && branchesDrawFewerStations(secondSide)) setupBranched(context, stationPositions, secondSide, colorIndices, bounds, !context.snapshot.isFlip(), false);
+		else setup(context, stationPositions, secondSide, colorIndices, bounds, !context.snapshot.isFlip(), false);
 		final float rawHeightPart = Math.abs(bounds[1]) + (context.snapshot.isVertical() ? 0.6F : 1);
 		final float rawWidth = xOffset + bounds[0] + 0.5F;
 		final float rawHeightTotal = rawHeightPart + bounds[2] + (context.snapshot.isVertical() ? 0.6F : 1);
@@ -209,7 +199,7 @@ public final class RouteAssetRenderer {
 				final String stationKey = station.getName() + "||" + station.getStationId();
 				final List<StationPositionGrouped> values = grouped.computeIfAbsent(stationKey, ignored -> new ArrayList<>());
 				boolean duplicate = false;
-				if (position.isCommon) for (final StationPositionGrouped value : values) if (value.position.x == position.x) { duplicate = true; break; }
+				for (final StationPositionGrouped value : values) if (value.position.x == position.x && (position.isCommon || value.position.y == position.y)) { duplicate = true; break; }
 				if (!duplicate) values.add(new StationPositionGrouped(position, stationIndex - route.getCurrentStationIndex(), station.getInterchange()));
 			}
 		}
@@ -278,6 +268,136 @@ public final class RouteAssetRenderer {
 			final List<Integer> routesInSection = new ArrayList<>(); for (int routeIndex = 0; routeIndex < routeCount; routeIndex++) if (!last || segments[routeIndex] > 0) routesInSection.add(routeIndex);
 			for (int routeIndex = 0; routeIndex < routeCount; routeIndex++) if (segments[routeIndex] > 0) { final float increment = (float) maxSegments / segments[routeIndex]; for (int index = 0; index < segments[routeIndex] - (last ? 0 : 1); index++) { final float stationX = positionXOffset + increment * (index + 1); bounds[0] = Math.max(bounds[0], stationX / 2); final float stationY = routesInSection.indexOf(routeIndex) - (routesInSection.size() - 1) / 2F + getLineOffset(context, routeIndex, colorIndices); bounds[1] = Math.min(bounds[1], stationY); bounds[2] = Math.max(bounds[2], stationY); stationPositions.get(routeIndex).put(passedMultiplier * (index + traverseIndex[routeIndex] + 1), new StationPosition(reverseMultiplier * stationX / 2, stationY, false)); } traverseIndex[routeIndex] += segments[routeIndex]; }
 			if (!last) { positionXOffset += maxSegments; for (int routeIndex = 0; routeIndex < routeCount; routeIndex++) { final float stationY = getLineOffset(context, routeIndex, colorIndices); bounds[1] = Math.min(bounds[1], stationY); bounds[2] = Math.max(bounds[2], stationY); stationPositions.get(routeIndex).put(passedMultiplier * traverseIndex[routeIndex], new StationPosition(reverseMultiplier * positionXOffset / 2F, stationY, true)); } bounds[0] = positionXOffset / 2F; }
+		}
+	}
+
+	/**
+	 * {@link #setup} merges only stations shared by every route, so routes that share a stretch with some but not all others
+	 * redraw it. Use the branched layout only when it really draws fewer station markers.
+	 */
+	private static boolean branchesDrawFewerStations(List<List<Long>> stationIdLists) {
+		final List<Long> common = new ArrayList<>();
+		for (final long stationId : stationIdLists.get(0)) if (stationId != 0 && !common.contains(stationId) && stationIdLists.stream().allMatch(ids -> ids.contains(stationId))) common.add(stationId);
+		int setupMarkers = common.size();
+		for (final List<Long> ids : stationIdLists) for (final long stationId : ids) if (!common.contains(stationId)) setupMarkers++;
+		return BranchNode.build(stationIdLists, null).count() - 1 < setupMarkers;
+	}
+
+	/**
+	 * Route Sign layout in which routes share a trunk while their stations match and branch where they part, as on an MTR line
+	 * diagram. Different lines on a shared trunk run side by side through one wide station marker, like {@link #setup}'s common
+	 * stations. Each lane is stretched to the full length like the original layout.
+	 */
+	private static void setupBranched(Context context, List<NavigableMap<Integer, StationPosition>> stationPositions, List<List<Long>> stationIdLists, int[] colorIndices, float[] bounds, boolean passed, boolean reverse) {
+		final int passedMultiplier = passed ? -1 : 1;
+		final int reverseMultiplier = reverse ? -1 : 1;
+		bounds[0] = 0;
+		final int routeCount = stationIdLists.size();
+		int maxLength = 0;
+		for (final List<Long> ids : stationIdLists) maxLength = Math.max(maxLength, ids.size());
+		if (maxLength == 0) return;
+
+		// A route ends at the node of its last station; lanes are one per leaf, in route order.
+		final BranchNode[][] routeNodes = new BranchNode[routeCount][];
+		final BranchNode root = BranchNode.build(stationIdLists, routeNodes);
+		final float[] laneCounter = {0};
+		root.assignLanes(laneCounter);
+		final float laneCentre = (laneCounter[0] - 1) / 2F;
+		root.assignPositions(0, maxLength);
+
+		for (int routeIndex = 0; routeIndex < routeCount; routeIndex++) {
+			final float lineOffset = getLineOffset(context, routeIndex, colorIndices);
+			for (int index = 0; index < routeNodes[routeIndex].length; index++) {
+				final BranchNode node = routeNodes[routeIndex][index];
+				final float stationX = node.x;
+				final float stationY = node.lane - laneCentre + lineOffset;
+				bounds[0] = Math.max(bounds[0], stationX / 2);
+				bounds[1] = Math.min(bounds[1], stationY);
+				bounds[2] = Math.max(bounds[2], stationY);
+				// Lines sharing a station run side by side (per-route offset) and meet in one wide marker, as setup's common stations do.
+				final boolean sharedByLines = node.lineCount(routeNodes, colorIndices) > 1;
+				stationPositions.get(routeIndex).put(passedMultiplier * (index + 1), new StationPosition(reverseMultiplier * stationX / 2, stationY, sharedByLines));
+			}
+		}
+		bounds[0] = Math.max(bounds[0], maxLength / 2F);
+	}
+
+	private static final class BranchNode {
+		private static final float FORK_GAP = 0.6F;
+		private final long stationId;
+		private final BranchNode parent;
+		private final List<BranchNode> children = new ArrayList<>();
+		private float lane;
+		private float x;
+
+		private BranchNode(long stationId, BranchNode parent) {
+			this.stationId = stationId;
+			this.parent = parent;
+		}
+
+		/** Merges the routes' station sequences from the current station outward; fills {@code routeNodes} when given. */
+		private static BranchNode build(List<List<Long>> stationIdLists, BranchNode[][] routeNodes) {
+			final BranchNode root = new BranchNode(0, null);
+			for (int routeIndex = 0; routeIndex < stationIdLists.size(); routeIndex++) {
+				final List<Long> ids = stationIdLists.get(routeIndex);
+				if (routeNodes != null) routeNodes[routeIndex] = new BranchNode[ids.size()];
+				BranchNode node = root;
+				for (int index = 0; index < ids.size(); index++) {
+					BranchNode next = null;
+					for (final BranchNode child : node.children) if (child.stationId == ids.get(index)) { next = child; break; }
+					if (next == null) {
+						next = new BranchNode(ids.get(index), node);
+						node.children.add(next);
+					}
+					if (routeNodes != null) routeNodes[routeIndex][index] = next;
+					node = next;
+				}
+			}
+			return root;
+		}
+
+		private int count() {
+			int count = 1;
+			for (final BranchNode child : children) count += child.count();
+			return count;
+		}
+
+		/** Number of different lines (colours) passing through this node. */
+		private int lineCount(BranchNode[][] routeNodes, int[] colorIndices) {
+			final java.util.Set<Integer> colors = new java.util.HashSet<>();
+			for (int routeIndex = 0; routeIndex < routeNodes.length; routeIndex++) {
+				for (final BranchNode node : routeNodes[routeIndex]) if (node == this) { colors.add(colorIndices[routeIndex]); break; }
+			}
+			return colors.size();
+		}
+
+		/** Leaves take consecutive lanes; branches that part after a shared trunk get {@link #FORK_GAP} extra lanes between them. */
+		private void assignLanes(float[] laneCounter) {
+			if (children.isEmpty()) {
+				lane = laneCounter[0]++;
+				return;
+			}
+			float sum = 0;
+			for (int index = 0; index < children.size(); index++) {
+				if (index > 0 && parent != null) laneCounter[0] += FORK_GAP;
+				children.get(index).assignLanes(laneCounter);
+				sum += children.get(index).lane;
+			}
+			lane = sum / children.size();
+		}
+
+		/** Spaces stations evenly along the longest continuation, so every branch still ends at the far edge. */
+		private void assignPositions(float parentX, int maxLength) {
+			for (final BranchNode child : children) {
+				child.x = parentX + (maxLength - parentX) / child.depthBelow();
+				child.assignPositions(child.x, maxLength);
+			}
+		}
+
+		private int depthBelow() {
+			int depth = 0;
+			for (final BranchNode child : children) depth = Math.max(depth, child.depthBelow());
+			return depth + 1;
 		}
 	}
 

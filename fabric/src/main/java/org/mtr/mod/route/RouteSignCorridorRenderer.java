@@ -22,12 +22,13 @@ public final class RouteSignCorridorRenderer {
 	private static final int NEXT_RING_OUTER = 16;
 	private static final int NEXT_RING_INNER = 10;
 	private static final int BADGE_TEXT_PADDING = 4;
+	private static final int TEXT_CLIP_SLACK = 2;
+	private static final int HEADING_BAR_WIDTH = 5;
+	private static final int HEADING_BAR_HEIGHT = 18;
 	private static final int INLINE_GAP = 5;
 	private static final int HEADING_ICON_SIZE = RouteSignCorridorLayout.HEADING_ICON_SIZE;
 	private static final int TOKEN_ICON_SIZE = RouteSignCorridorLayout.TOKEN_ICON_SIZE;
-	private static final int ICON_GAP = 2;
 
-	private static final String RAILWAY_INTERCHANGE_RESOURCE = "textures/block/sign/railway_interchange.png";
 	private static final String AIRPORT_INTERCHANGE_RESOURCE = "textures/block/sign/airplane.png";
 
 	private final RouteSignCorridorLayout.Layout layout;
@@ -75,9 +76,28 @@ public final class RouteSignCorridorRenderer {
 	}
 
 	private void drawPlatformMasthead(RouteSignCorridorLayout.CurrentBand masthead) {
-		drawLogicalText(masthead.getPlatformDisplayName(), masthead.getXPadding(), masthead.getY(),
-				masthead.getWidth() - masthead.getXPadding() * 2, masthead.getHeight(),
+		final int x = masthead.getXPadding();
+		final int right = masthead.getWidth() - masthead.getXPadding();
+		// Multi-platform names are bilingual ("P1 P2 月台|Platforms P1 P2"); one row of both would not fit.
+		final String platform = language.equals("NORMAL") ? primaryPart(masthead.getPlatformDisplayName()) : masthead.getPlatformDisplayName();
+		final int platformWidth = Math.min(right - x, measureLogicalWidth(platform, 32, 32, false));
+		drawLogicalText(platform, x, masthead.getY(), platformWidth, masthead.getHeight(),
 				32, 32, ABGR_PRIMARY, Horizontal.LEFT, false);
+
+		final int nameX = x + platformWidth + INLINE_GAP * 2;
+		int nameRight = right;
+		if (!masthead.getNearbyText().isEmpty()) {
+			final int nearbyWidth = Math.min((right - nameX) / 2, measureLogicalWidth(masthead.getNearbyText(),
+					RouteSignCorridorLayout.NEARBY_CJK_SIZE, RouteSignCorridorLayout.NEARBY_LATIN_SIZE, false));
+			drawLogicalText(masthead.getNearbyText(), right - nearbyWidth, masthead.getY(), nearbyWidth, masthead.getHeight(),
+					RouteSignCorridorLayout.NEARBY_CJK_SIZE, RouteSignCorridorLayout.NEARBY_LATIN_SIZE, ABGR_SECONDARY, Horizontal.RIGHT, false);
+			nameRight = right - nearbyWidth - INLINE_GAP * 2;
+		}
+		if (!masthead.getStationName().isEmpty() && nameRight > nameX) {
+			drawLogicalText(masthead.getStationName(), nameX, masthead.getY() + 10, nameRight - nameX, masthead.getHeight() - 20,
+					14, 8, ABGR_PRIMARY, Horizontal.LEFT, true);
+		}
+		drawLogicalRect(0, masthead.getY() + masthead.getHeight() - 2, LOGICAL_WIDTH, 2, ABGR_PRIMARY);
 	}
 
 	private void drawCorridor(RouteSignCorridorLayout.CorridorBox corridor) {
@@ -88,18 +108,36 @@ public final class RouteSignCorridorRenderer {
 		final int headingRight = corridor.getHeadingX() + corridor.getHeadingWidth();
 		final int nextWidth = Math.max(36, measureLogicalWidth(RouteSignCorridorLayout.NEXT, 8, 6, true));
 		final int nextX = headingRight - nextWidth;
-		drawLogicalText(RouteSignCorridorLayout.NEXT, nextX, corridor.getHeadingY(), nextWidth,
-				corridor.getHeadingHeight(), 8, 6, ABGR_SECONDARY, Horizontal.RIGHT, true);
+		final int nameX = ringX + NEXT_RING_OUTER + INLINE_GAP;
+		final String nearby = corridor.getNearbyText();
+		if (nearby.isEmpty()) {
+			drawLogicalText(RouteSignCorridorLayout.NEXT, nextX, corridor.getHeadingY(), nextWidth,
+					corridor.getHeadingHeight(), 8, 6, ABGR_SECONDARY, Horizontal.RIGHT, true);
+		} else {
+			// NEXT on the upper half, the connected stations right-aligned beneath it.
+			final int half = corridor.getHeadingHeight() / 2;
+			drawLogicalText(language.equals("NORMAL") ? primaryPart(RouteSignCorridorLayout.NEXT) : RouteSignCorridorLayout.NEXT,
+					nextX, corridor.getHeadingY(), nextWidth, half, 8, 6, ABGR_SECONDARY, Horizontal.RIGHT, false);
+			final int nearbyWidth = Math.min((headingRight - nameX) / 2, measureLogicalWidth(nearby,
+					RouteSignCorridorLayout.NEARBY_CJK_SIZE, RouteSignCorridorLayout.NEARBY_LATIN_SIZE, false));
+			drawLogicalText(nearby, headingRight - nearbyWidth, corridor.getHeadingY() + half, nearbyWidth,
+					corridor.getHeadingHeight() - half, RouteSignCorridorLayout.NEARBY_CJK_SIZE, RouteSignCorridorLayout.NEARBY_LATIN_SIZE,
+					ABGR_PRIMARY, Horizontal.RIGHT, false);
+		}
+		final int sideX = nearby.isEmpty() ? nextX : Math.min(nextX, headingRight - Math.min((headingRight - nameX) / 2,
+				measureLogicalWidth(nearby, RouteSignCorridorLayout.NEARBY_CJK_SIZE, RouteSignCorridorLayout.NEARBY_LATIN_SIZE, false)));
 
 		final RouteAssetRenderSnapshot.Interchange interchange = corridor.getHeadingStop().getInterchange();
-		final int iconCount = (interchange.hasRailway() ? 1 : 0) + (interchange.hasAirport() ? 1 : 0);
-		final int iconsWidth = iconCount == 0 ? 0 : iconCount * HEADING_ICON_SIZE + (iconCount - 1) * ICON_GAP;
-		final int iconsX = nextX - (iconsWidth == 0 ? 0 : iconsWidth + INLINE_GAP);
+		final int barWidth = interchange.getColors().isEmpty() ? 0 : HEADING_BAR_WIDTH + INLINE_GAP;
+		if (barWidth > 0) {
+			drawTransferBar(interchange.getColors(), sideX - barWidth, corridor.getHeadingY() + (corridor.getHeadingHeight() - HEADING_BAR_HEIGHT) / 2, HEADING_BAR_HEIGHT);
+		}
+		final int iconsWidth = interchange.hasAirport() ? HEADING_ICON_SIZE : 0;
+		final int iconsX = sideX - barWidth - (iconsWidth == 0 ? 0 : iconsWidth + INLINE_GAP);
 		final int iconsY = corridor.getHeadingY() + (corridor.getHeadingHeight() - HEADING_ICON_SIZE) / 2;
-		drawInterchangeIcons(interchange, iconsX, iconsY, HEADING_ICON_SIZE, true);
+		if (interchange.hasAirport()) drawLogicalResource(AIRPORT_INTERCHANGE_RESOURCE, iconsX, iconsY, HEADING_ICON_SIZE, HEADING_ICON_SIZE, ABGR_ICON);
 
-		final int nameX = ringX + NEXT_RING_OUTER + INLINE_GAP;
-		final int nameRight = iconsWidth == 0 ? nextX - INLINE_GAP : iconsX - INLINE_GAP;
+		final int nameRight = iconsWidth == 0 ? sideX - barWidth - INLINE_GAP : iconsX - INLINE_GAP;
 		drawLogicalText(corridor.getStationName(), nameX, corridor.getHeadingY(), Math.max(1, nameRight - nameX),
 				corridor.getHeadingHeight(), 18, 10, ABGR_PRIMARY, Horizontal.LEFT, true);
 
@@ -108,34 +146,37 @@ public final class RouteSignCorridorRenderer {
 
 	private void drawRouteRow(RouteSignCorridorLayout.RouteRowBox row) {
 		final int routeColor = opaqueRgb(row.getRouteColor());
-		drawLogicalRect(row.getRuleX(), row.getRuleY(), row.getRuleWidth(), row.getRuleHeight(), routeColor);
+		drawLogicalRect(row.getRuleX(), row.getRuleY(), row.getRuleWidth(), row.getHeight() - (row.getRuleY() - row.getY()), routeColor);
 		drawLogicalRect(row.getRouteBadgeX(), row.getBadgeY(), row.getRouteBadgeWidth(), row.getBadgeHeight(), routeColor);
 		drawLogicalText(displayRouteName(row.getRouteName()), row.getRouteBadgeX() + BADGE_TEXT_PADDING, row.getBadgeY(),
 				row.getRouteBadgeWidth() - BADGE_TEXT_PADDING * 2, row.getBadgeHeight(), 11, 8, ABGR_WHITE, Horizontal.CENTER, true);
 
-		final List<RouteSignCorridorLayout.DisplayToken> tokens = row.getTokens();
-		for (int index = 0; index < tokens.size(); index++) {
-			final RouteSignCorridorLayout.DisplayToken token = tokens.get(index);
-			final int color = token.getKind() == RouteSignCorridorLayout.DisplayToken.Kind.COLLAPSED ? ABGR_SECONDARY : ABGR_PRIMARY;
-			final RouteSignCorridorLayout.FontPreset preset = layout.getFontPreset();
-			drawLogicalText(token.getDisplayText(), token.getX(), token.getY(), token.getWidth(), token.getHeight(),
-					preset.getCjkSize(), preset.getLatinSize(), color, Horizontal.LEFT, false);
-			drawTokenIcons(token);
+		for (final RouteSignCorridorLayout.DisplayToken token : row.getTokens()) {
+			if (token.getDotX() >= 0) {
+				final int dotY = token.getY() + (token.getHeight() - RouteSignCorridorLayout.VIA_DOT_SIZE) / 2;
+				drawLogicalRect(token.getDotX(), dotY, RouteSignCorridorLayout.VIA_DOT_SIZE, RouteSignCorridorLayout.VIA_DOT_SIZE, ABGR_SECONDARY);
+			}
+			drawLogicalText(token.getDisplayText(), token.getX(), token.getY(), token.getWidth() + TEXT_CLIP_SLACK, token.getHeight(),
+					token.getCjkSize(), token.getLatinSize(), token.isSecondary() ? ABGR_SECONDARY : ABGR_PRIMARY, Horizontal.LEFT, false);
+			if (token.getBarX() >= 0) drawTransferBar(token.getInterchange().getColors(), token.getBarX(), token.getY(), token.getHeight());
+			if (token.getIconCount() > 0) {
+				drawLogicalResource(AIRPORT_INTERCHANGE_RESOURCE, token.getIconX(), token.getIconY(), TOKEN_ICON_SIZE, TOKEN_ICON_SIZE, ABGR_ICON);
+			}
 		}
 	}
 
-	private void drawTokenIcons(RouteSignCorridorLayout.DisplayToken token) {
-		if (token.getIconCount() == 0) return;
-		drawInterchangeIcons(token.getInterchange(), token.getIconX(), token.getIconY(), TOKEN_ICON_SIZE, true);
-	}
-
-	private void drawInterchangeIcons(RouteAssetRenderSnapshot.Interchange interchange, int x, int y, int size, boolean tint) {
-		int iconX = x;
-		if (interchange.hasRailway()) {
-			drawLogicalResource(RAILWAY_INTERCHANGE_RESOURCE, iconX, y, size, size, tint ? ABGR_ICON : ABGR_PRIMARY);
-			iconX += size + ICON_GAP;
+	/** MTR's interchange bar turned upright: one strip split into the transfer lines' colours. */
+	private void drawTransferBar(List<Integer> colors, int logicalX, int logicalY, int logicalHeight) {
+		final int width = RouteSignCorridorLayout.TRANSFER_BAR_WIDTH;
+		final int x1 = position(logicalX);
+		final int x2 = Math.max(x1 + 1, position(logicalX + width));
+		final int y1 = position(logicalY);
+		final int y2 = Math.max(y1 + colors.size(), position(logicalY + logicalHeight));
+		for (int index = 0; index < colors.size(); index++) {
+			final int bandY1 = y1 + (y2 - y1) * index / colors.size();
+			final int bandY2 = y1 + (y2 - y1) * (index + 1) / colors.size();
+			drawPhysicalRect(x1, bandY1, x2 - x1, Math.max(1, bandY2 - bandY1), opaqueRgb(colors.get(index)));
 		}
-		if (interchange.hasAirport()) drawLogicalResource(AIRPORT_INTERCHANGE_RESOURCE, iconX, y, size, size, tint ? ABGR_ICON : ABGR_PRIMARY);
 	}
 
 	private int measureLogicalWidth(String value, int cjkSize, int latinSize, boolean stacked) {
@@ -271,6 +312,12 @@ public final class RouteSignCorridorRenderer {
 
 	private static int opaqueRgb(int rgb) {
 		return RouteAssetImage.argbToAbgr(0xFF000000 | rgb & 0xFFFFFF);
+	}
+
+	private static String primaryPart(String value) {
+		final String[] parts = value.split("\\|", -1);
+		for (final String part : parts) if (RouteAssetTextRasterizer.isCjk(part)) return part;
+		return parts.length == 0 ? value : parts[0];
 	}
 
 	private static String displayRouteName(String value) {

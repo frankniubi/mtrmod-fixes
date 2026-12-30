@@ -101,7 +101,7 @@ public final class RouteAssetRendererTest {
 	}
 
 	@Test
-	public void mastheadRasterizesPlatformButNotCurrentStationOrHiddenPlatforms() {
+	public void mastheadRasterizesPlatformAndStationButNotHiddenPlatforms() {
 		final List<String> rasterized = new ArrayList<>();
 		final RouteAssetTextRasterizer recording = (value, maxWidth, maxHeight, cjkSize, latinSize, padding, alignment, language) -> {
 			rasterized.add(value + ':' + cjkSize + ':' + latinSize);
@@ -111,8 +111,9 @@ public final class RouteAssetRendererTest {
 		Assertions.assertTrue(rasterized.contains("U1:32:32"));
 		Assertions.assertTrue(rasterized.contains("IG5:11:8"));
 		Assertions.assertTrue(rasterized.contains("\u6843\u6E90\u5C71\u56ED|Doyue Sai Plain:18:10"));
-		Assertions.assertTrue(rasterized.contains("\u98DE\u884C\u6E38\u573A|Fee'in Ground:14:10"));
-		Assertions.assertTrue(rasterized.stream().noneMatch(value -> value.startsWith("\u6811\u56ED\u5317|North Treetrunk:")));
+		Assertions.assertTrue(rasterized.stream().anyMatch(value -> value.startsWith("\u98DE\u884C\u6E38\u573A:")),
+				"via stops show the primary language in the bilingual variant");
+		Assertions.assertTrue(rasterized.contains("\u6811\u56ED\u5317|North Treetrunk:14:8"));
 		Assertions.assertTrue(rasterized.stream().noneMatch(value -> value.startsWith("R1:")));
 		Assertions.assertTrue(rasterized.stream().noneMatch(value -> value.startsWith("XR1:")));
 
@@ -128,7 +129,7 @@ public final class RouteAssetRendererTest {
 				.routes(original.getRoutes())
 				.build();
 		renderRouteSign(customHeader, RouteSignStyleMode.RAILWAY, recording, 1);
-		Assertions.assertTrue(rasterized.contains("Custom platforms|Custom platforms:32:32"));
+		Assertions.assertTrue(rasterized.contains("Custom platforms:32:32"));
 	}
 
 	@Test

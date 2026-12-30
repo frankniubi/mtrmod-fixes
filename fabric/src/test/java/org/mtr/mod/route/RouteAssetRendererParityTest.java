@@ -79,8 +79,15 @@ public final class RouteAssetRendererParityTest {
 		lMask[6] = (byte) 0xFF;
 		lMask[7] = (byte) 0xFF;
 		lMask[8] = (byte) 0xFF;
+		// Layout measures at four times the logical size, so measuring calls see a 12-pixel L that maps back to 3 logical pixels.
+		final byte[] largeLMask = new byte[144];
+		for (int index = 0; index < 144; index++) {
+			final int x = index % 12 / 4;
+			final int y = index / 12 / 4;
+			largeLMask[index] = lMask[y * 3 + x];
+		}
 		final RouteAssetTextRasterizer asymmetricText = (value, maxWidth, maxHeight, cjkSize, latinSize, padding, alignment, language) ->
-				new RouteAssetTextRasterizer.RasterizedText(lMask, 3, 3);
+				cjkSize >= 36 ? new RouteAssetTextRasterizer.RasterizedText(largeLMask, 12, 12) : new RouteAssetTextRasterizer.RasterizedText(lMask, 3, 3);
 
 		final RouteAssetImage icon = new RouteAssetImage(3, 3);
 		icon.setPixel(1, 0, 0xFFFFFFFF);

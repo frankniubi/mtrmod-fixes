@@ -129,11 +129,29 @@ public final class InterchangeRouteDisplayTest {
 		Assertions.assertEquals(2, display.getEntries().size());
 		Assertions.assertEquals("2号线|Line 2", display.getEntries().get(0).getText());
 		final InterchangeRouteDisplay.Entry entry = display.getEntries().get(1);
-		Assertions.assertEquals("─ 晥墓－3号线|─ Wanmu - Line 3", entry.getText());
+		Assertions.assertEquals("⇄ 晥墓|Wanmu", entry.getText());
 		Assertions.assertEquals(nearby.getId(), entry.getStationId());
 		Assertions.assertEquals(transfer.getColor(), entry.getColor());
 		Assertions.assertEquals("3号线|Line 3", findGroup(groups, nearby.getId()).getEntries().get(0).getText(),
 				"map formatting must not change broadcast route names");
+	}
+
+	@Test
+	public void nearbyStationWithSeveralLinesKeepsEveryColourButOneName() {
+		final ClientData data = new ClientData();
+		final Station own = station(data, "钻石湾|Zursat Wae", 0);
+		final Station nearby = station(data, "井村|Village Well", 100);
+		own.connectedStations.add(nearby);
+		addRoutes(data, nearby, TransportMode.TRAIN,
+				route(data, TransportMode.TRAIN, RouteType.NORMAL, "2号线|Line 2", 0xE5DE10),
+				route(data, TransportMode.TRAIN, RouteType.NORMAL, "4号线|Line 4", 0x00A0E9));
+		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(own, new IntAVLTreeSet()), own.getId());
+		Assertions.assertEquals(2, display.getEntries().size(), "the colour bar still shows each line");
+		Assertions.assertTrue(display.getEntries().stream().allMatch(entry -> entry.getText().equals("⇄ 井村|Village Well")));
+		final ObjectArrayList<String> names = new ObjectArrayList<>();
+		display.getEntries().forEach(entry -> names.add(entry.getText()));
+		Assertions.assertEquals("⇄ 井村|Village Well", IGui.mergeStations(names), "the label names the station once");
 	}
 
 	@Test
@@ -143,7 +161,7 @@ public final class InterchangeRouteDisplayTest {
 		final Station nearby = station(data, "晥墓", 100);
 		own.connectedStations.add(nearby);
 		addRoutes(data, nearby, TransportMode.TRAIN, route(data, TransportMode.TRAIN, RouteType.NORMAL, "Line 3", 0x123456));
-		Assertions.assertEquals("─ 晥墓－Line 3", InterchangeRouteDisplay.getRouteMapDisplay(
+		Assertions.assertEquals("⇄ 晥墓", InterchangeRouteDisplay.getRouteMapDisplay(
 				InterchangeRouteDisplay.getStationGroups(own, new IntAVLTreeSet()), own.getId()).getEntries().get(0).getText());
 	}
 
@@ -176,7 +194,7 @@ public final class InterchangeRouteDisplayTest {
 		excluded.add(0x12123456);
 		Assertions.assertTrue(InterchangeRouteDisplay.getRouteMapDisplay(
 				InterchangeRouteDisplay.getStationGroups(own, excluded), own.getId()).getEntries().isEmpty());
-		Assertions.assertEquals("─ Wanmu - Line 3", InterchangeRouteDisplay.getRouteMapDisplay(
+		Assertions.assertEquals("⇄ Wanmu", InterchangeRouteDisplay.getRouteMapDisplay(
 				InterchangeRouteDisplay.getStationGroups(own, new IntAVLTreeSet()), own.getId()).getEntries().get(0).getText());
 	}
 

@@ -15,7 +15,7 @@ public final class InterchangeRouteDisplay {
 	public static final String RAILWAY_DISPLAY_NAME = "可換鐵路|Railway Routes Changable";
 	public static final String AIRPORT_CATEGORY_NAME = "機場-Airport";
 	public static final String AIRPORT_DISPLAY_PREFIX = AIRPORT_CATEGORY_NAME + "：";
-	public static final String NEARBY_DISPLAY_PREFIX = "─ ";
+	public static final String NEARBY_DISPLAY_PREFIX = "⇄ ";
 
 	private InterchangeRouteDisplay() {
 	}
@@ -118,7 +118,7 @@ public final class InterchangeRouteDisplay {
 						default:
 							if (addedNormalRouteIds.add(entry.sourceRouteId)) {
 								entries.add(owningStationId != null && stationGroup.stationId != owningStationId ?
-										new Entry(entry.category, formatNearbyName(stationGroup.stationName, entry.text), entry.color, entry.sourceRouteId, entry.stationId) : entry);
+										new Entry(entry.category, formatNearbyName(stationGroup.stationName), entry.color, entry.sourceRouteId, entry.stationId) : entry);
 							}
 							break;
 					}
@@ -128,27 +128,24 @@ public final class InterchangeRouteDisplay {
 		return new RouteMapDisplay(entries, hasRailwayInterchange, hasAirportInterchange);
 	}
 
-	private static String formatNearbyName(String stationName, String routeName) {
-		final ObjectArrayList<String> labels = new ObjectArrayList<>();
-		for (final boolean cjk : new boolean[]{true, false}) {
-			final String station = languagePart(stationName, cjk);
-			final String route = languagePart(routeName, cjk);
-			if (!station.isEmpty()) {
-				labels.add(NEARBY_DISPLAY_PREFIX + (station.isEmpty() ? stationName.split("\\|\\|", -1)[0].replace('|', ' ') : station) +
-						(cjk ? "－" : " - ") + (route.isEmpty() ? routeName.replace('|', ' ') : route));
-			}
+	/** One label per connected station: its name only, because the colour bar already shows its lines. */
+	private static String formatNearbyName(String stationName) {
+		final String cjk = firstLanguagePart(stationName, true);
+		final String latin = firstLanguagePart(stationName, false);
+		if (cjk.isEmpty()) {
+			return NEARBY_DISPLAY_PREFIX + (latin.isEmpty() ? stationName.replace('|', ' ') : latin);
 		}
-		return labels.isEmpty() ? NEARBY_DISPLAY_PREFIX + routeName : String.join("|", labels);
+		// The Latin font has no arrow glyph; a fallback glyph would also switch that line to the CJK size.
+		return latin.isEmpty() ? NEARBY_DISPLAY_PREFIX + cjk : NEARBY_DISPLAY_PREFIX + cjk + "|" + latin;
 	}
 
-	private static String languagePart(String name, boolean cjk) {
-		final ObjectArrayList<String> parts = new ObjectArrayList<>();
+	private static String firstLanguagePart(String name, boolean cjk) {
 		for (final String part : name.split("\\|\\|", -1)[0].split("\\|")) {
 			if (!part.isEmpty() && IGui.isCjk(part) == cjk) {
-				parts.add(part);
+				return part;
 			}
 		}
-		return String.join(" ", parts);
+		return "";
 	}
 
 	public static int normalizeColor(int color) {

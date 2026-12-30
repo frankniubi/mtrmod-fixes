@@ -20,9 +20,11 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -39,7 +41,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 public final class ClientRouteAssetDiskCache {
 
@@ -128,6 +129,53 @@ public final class ClientRouteAssetDiskCache {
 		}
 	}
 
+	/**
+	 * Presence check for the sync hot path: one metadata read, no hashing and no mtime write.
+	 * Objects are SHA-256 verified on admission and again when decoded, and a decode that finds
+	 * a corrupt object discards it via {@link #discardCorruptPng} so the next sync downloads it again.
+	 */
+	public boolean hasPng(String hash) {
+		try {
+			final BasicFileAttributes attributes = Files.readAttributes(pathForPng(hash), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+			return attributes.isRegularFile() && attributes.size() > 0 && attributes.size() <= RouteAssetProtocol.MAX_PNG_BYTES;
+		} catch (IOException | RuntimeException exception) {
+			return false;
+		}
+	}
+
+	/**
+	 * Deletes the current-version object for this hash if it fails verification. Returns whether it was deleted.
+	 */
+	public boolean discardCorruptPng(String expectedHash) {
+		final String hash = RouteAssetHash.requireValid(expectedHash);
+		final Path target = pathForPng(hash);
+		final Object lock = ADMISSION_LOCKS.computeIfAbsent(target, ignored -> new Object());
+		try {
+			synchronized (lock) {
+				try {
+					validateStoredPng(readBounded(target, RouteAssetProtocol.MAX_PNG_BYTES), hash);
+					return false;
+				} catch (IOException | RuntimeException invalid) {
+					return Files.deleteIfExists(target);
+				}
+			}
+		} catch (IOException exception) {
+			return false;
+		} finally {
+			ADMISSION_LOCKS.remove(target, lock);
+		}
+	}
+
+	/**
+	 * Marks an object as recently used for the LRU prune.
+	 */
+	public void touchPng(String hash) {
+		try {
+			Files.setLastModifiedTime(pathForPng(hash), FileTime.fromMillis(System.currentTimeMillis()));
+		} catch (IOException | RuntimeException ignored) {
+		}
+	}
+
 	public Path pathForPng(String hash) {
 		final String validHash = RouteAssetHash.requireValid(hash);
 		return casRoot.resolve(validHash.substring(0, 2)).resolve(validHash + ".png");
@@ -196,7 +244,7 @@ public final class ClientRouteAssetDiskCache {
 		for (final Map.Entry<RouteAssetKey, RouteAssetManifest.Entry> entry : manifest.getEntries().entrySet()) {
 			if (resolution < 0 || RouteAssetVariantPolicy.isActive(entry.getKey(), resolution, language)) {
 				matchingEntries++;
-				if (findPng(entry.getValue().getHash()).isEmpty()) return false;
+				if (!hasPng(entry.getValue().getHash())) return false;
 			}
 		}
 		return resolution < 0 || matchingEntries > 0;
@@ -257,19 +305,33 @@ public final class ClientRouteAssetDiskCache {
 		if (maximumBytes < 0) throw new IllegalArgumentException("Cache maximum bytes cannot be negative");
 		final Set<String> pinned = new HashSet<>();
 		for (final String hash : pinnedHashes) pinned.add(RouteAssetHash.requireValid(hash));
-		final List<Path> objects = new ArrayList<>();
-		try (final Stream<Path> paths = Files.walk(casRoot)) {
-			paths.filter(Files::isRegularFile).filter(path -> PNG_FILE.matcher(path.getFileName().toString()).matches()).forEach(objects::add);
+		// One walk reads size and mtime together; sorting on the cached values avoids a stat per comparison
+		final List<StoredObject> objects = new ArrayList<>();
+		if (Files.isDirectory(casRoot)) {
+			Files.walkFileTree(casRoot, new SimpleFileVisitor<Path>() {
+				@Override
+				public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+					if (attributes.isRegularFile() && PNG_FILE.matcher(path.getFileName().toString()).matches()) objects.add(new StoredObject(path, attributes.size(), attributes.lastModifiedTime().toMillis()));
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFileFailed(Path path, IOException exception) {
+					// Deleted concurrently
+					return FileVisitResult.CONTINUE;
+				}
+			});
 		}
 		long remainingBytes = 0;
-		for (final Path object : objects) remainingBytes += Files.size(object);
-		objects.sort(Comparator.comparingLong(ClientRouteAssetDiskCache::lastModified).thenComparing(Path::toString));
+		for (final StoredObject object : objects) remainingBytes += object.size;
+		objects.sort(Comparator.comparingLong((StoredObject object) -> object.lastModifiedMillis).thenComparing(object -> object.path.toString()));
 		int deletedObjects = 0;
 		long deletedBytes = 0;
 		final long oldestAllowedMillis = System.currentTimeMillis() - MAX_UNUSED_AGE_MILLIS;
-		for (final Path object : objects) {
+		for (final StoredObject storedObject : objects) {
+			final Path object = storedObject.path;
 			final boolean exceedsSizeLimit = remainingBytes > maximumBytes;
-			final boolean exceedsAgeLimit = lastModified(object) < oldestAllowedMillis;
+			final boolean exceedsAgeLimit = storedObject.lastModifiedMillis < oldestAllowedMillis;
 			if (!exceedsSizeLimit && !exceedsAgeLimit) continue;
 			final String fileName = object.getFileName().toString();
 			final String hash = fileName.substring(0, fileName.length() - 4);
@@ -481,6 +543,18 @@ public final class ClientRouteAssetDiskCache {
 			return Files.getLastModifiedTime(path).toMillis();
 		} catch (IOException exception) {
 			return Long.MIN_VALUE;
+		}
+	}
+
+	private static final class StoredObject {
+		private final Path path;
+		private final long size;
+		private final long lastModifiedMillis;
+
+		private StoredObject(Path path, long size, long lastModifiedMillis) {
+			this.path = path;
+			this.size = size;
+			this.lastModifiedMillis = lastModifiedMillis;
 		}
 	}
 

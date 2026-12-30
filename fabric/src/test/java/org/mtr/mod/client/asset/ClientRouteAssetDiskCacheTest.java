@@ -261,10 +261,34 @@ public final class ClientRouteAssetDiskCacheTest {
 		Files.write(cache.pathForPng(hash), new byte[]{1, 2, 3});
 
 		Assertions.assertTrue(cache.findPng(hash).isEmpty());
+		Assertions.assertTrue(cache.hasEveryObject(cache.loadManifest(serverId).orElseThrow()), "presence checks do not hash; decode catches the corruption");
+		Assertions.assertTrue(cache.discardCorruptPng(hash));
+		Assertions.assertFalse(cache.hasPng(hash));
 		Assertions.assertFalse(cache.hasEveryObject(cache.loadManifest(serverId).orElseThrow()));
 		cache.repair(serverId);
 		Assertions.assertTrue(cache.loadManifest(serverId).isEmpty());
 		Assertions.assertTrue(cache.findRevision("repair.example").isEmpty());
+	}
+
+	@Test
+	public void presenceCheckIsMetadataOnlyAndDiscardKeepsValidObjects() throws Exception {
+		final ClientRouteAssetDiskCache cache = new ClientRouteAssetDiskCache(temporaryDirectory, RouteAssetProtocol.RENDERER_VERSION);
+		final byte[] png = png(0xFF00FF00);
+		final String hash = RouteAssetHash.sha256(png);
+		Assertions.assertFalse(cache.hasPng(hash));
+		cache.admitPng(hash, png);
+		final FileTime old = FileTime.fromMillis(1000);
+		Files.setLastModifiedTime(cache.pathForPng(hash), old);
+
+		Assertions.assertTrue(cache.hasPng(hash));
+		Assertions.assertEquals(old, Files.getLastModifiedTime(cache.pathForPng(hash)), "presence checks must not rewrite the LRU timestamp");
+		Assertions.assertFalse(cache.discardCorruptPng(hash), "a valid object is never discarded");
+		Assertions.assertTrue(cache.hasPng(hash));
+		cache.touchPng(hash);
+		Assertions.assertTrue(Files.getLastModifiedTime(cache.pathForPng(hash)).toMillis() > old.toMillis());
+
+		Files.write(cache.pathForPng(hash), new byte[0]);
+		Assertions.assertFalse(cache.hasPng(hash), "empty files are not present");
 	}
 
 	@Test

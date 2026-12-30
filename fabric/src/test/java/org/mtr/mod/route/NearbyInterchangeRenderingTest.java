@@ -19,7 +19,7 @@ public final class NearbyInterchangeRenderingTest {
 
 	private static RouteAssetTextRasterizer text;
 	private static RouteAssetSourceImages sources;
-	private static final String NEARBY = "─ 晥墓－3号线|─ Wanmu - Line 3";
+	private static final String NEARBY = "⇄ 晥墓|Wanmu";
 
 	@BeforeAll
 	public static void loadResources() throws Exception {
@@ -33,7 +33,7 @@ public final class NearbyInterchangeRenderingTest {
 	}
 
 	@Test
-	public void nearbyTransferIsRenderedInsteadOfDiscardedByCorridorStyle() throws Exception {
+	public void nearbyTransferKeepsTheRailwayLayoutAndNamesTheStation() throws Exception {
 		final RouteAssetRenderer renderer = new RouteAssetRenderer();
 		for (final String language : List.of("NORMAL", "CJK", "LATIN")) {
 			final RouteAssetRenderSnapshot snapshot = snapshot(false, true);
@@ -41,13 +41,14 @@ public final class NearbyInterchangeRenderingTest {
 			final RouteAssetKey sign = key(RouteMapPurpose.ROUTE_SIGN, language);
 			final RouteAssetKey generic = key(RouteMapPurpose.GENERIC, language);
 			final RouteAssetImage image = renderer.render(sign, snapshot, text, sources);
-			Assertions.assertArrayEquals(renderer.render(generic, snapshot, text, sources).toPng(), image.toPng(),
-					"unsupported corridor labels must fall back to the complete map, not disappear");
+			Assertions.assertFalse(java.util.Arrays.equals(renderer.render(generic, snapshot, text, sources).toPng(), image.toPng()),
+					"a connected station must not push a railway platform back to the generic map");
 			Assertions.assertFalse(java.util.Arrays.equals(image.toPng(),
-					renderer.render(generic, snapshot(false, false), text, sources).toPng()), "nearby label must affect rendered pixels");
+					renderer.render(sign, snapshot(false, false), text, sources).toPng()), "the corridor heading must name the connected station");
 			final Path output = Path.of("build/nearby-interchange-preview");
 			Files.createDirectories(output);
 			Files.write(output.resolve(language.toLowerCase() + ".png"), image.toPng());
+			Files.write(output.resolve("generic-" + language.toLowerCase() + ".png"), renderer.render(generic, snapshot(true, true), text, sources).toPng());
 		}
 	}
 
@@ -82,7 +83,7 @@ public final class NearbyInterchangeRenderingTest {
 		wanmu.setName("新晥墓|New Wanmu");
 		final RouteAssetDataMirror.PlatformSnapshot after = RouteAssetDataMirror.materializePlatform(
 				data, first.getId(), data.stationIdMap::get);
-		Assertions.assertEquals(List.of("─ 新晥墓－3号线|─ New Wanmu - Line 3"),
+		Assertions.assertEquals(List.of("⇄ 新晥墓|New Wanmu"),
 				after.getRoutes().get(0).getStations().get(1).getInterchange().getNames());
 		Assertions.assertEquals(List.of(NEARBY), interchange.getNames(), "worker snapshots must not mutate after a station rename");
 		Assertions.assertEquals(origin.getId(), before.getRoutes().get(0).getStations().get(0).getStationId());

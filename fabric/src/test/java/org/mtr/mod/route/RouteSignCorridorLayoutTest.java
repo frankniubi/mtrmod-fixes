@@ -25,56 +25,62 @@ public final class RouteSignCorridorLayoutTest {
 	}
 
 	@Test
-	public void realU1AndDFitEveryStationAtFourteenTenWithReservedIcons() {
+	public void realU1AndDKeepEveryIntermediateStopAtReadableSizes() {
 		for (final RouteAssetRenderSnapshot snapshot : List.of(
 				NorthTreetrunkRouteSignFixtures.u1Snapshot(), NorthTreetrunkRouteSignFixtures.dSnapshot())) {
 			final RouteSignCorridorLayout.Layout layout = fit(snapshot, packagedText);
-			Assertions.assertEquals(14, layout.getFontPreset().getCjkSize());
-			Assertions.assertEquals(10, layout.getFontPreset().getLatinSize());
-			Assertions.assertEquals(17, layout.getFontPreset().getLineHeight());
-			Assertions.assertEquals(13, layout.getRows().stream().mapToInt(RouteSignCorridorLayout.RouteRowBox::getLineCount).sum());
-			Assertions.assertTrue(layout.getUnusedHeight() >= 32);
+			Assertions.assertTrue(layout.getFontPreset().getCjkSize() >= 11, "via text must stay readable");
+			Assertions.assertTrue(layout.getFontPreset().getTerminalCjkSize() >= 15, "terminals must stay prominent");
 			Assertions.assertEquals(5, layout.getRows().size());
 			for (final RouteSignCorridorLayout.RouteRowBox row : layout.getRows()) {
-				Assertions.assertEquals(row.getModelRow().getFutureStops().size() - 1, row.getTokens().size());
+				Assertions.assertEquals(Math.max(0, row.getModelRow().getFutureStops().size() - 2), viaStops(row).size());
 			}
 			assertBounds(layout);
 		}
 	}
 
 	@Test
-	public void ordinaryStopsHidePlatformSuffixesButLoopControlsKeepThem() {
+	public void rowsLeadWithTerminalAndListStopsWithoutPlatformSuffixes() {
 		final RouteSignCorridorLayout.Layout layout = fit(NorthTreetrunkRouteSignFixtures.u1Snapshot(), packagedText);
+		final RouteSignCorridorLayout.RouteRowBox ig5 = layout.row("IG5");
+		Assertions.assertEquals(RouteSignCorridorLayout.DisplayToken.Kind.RETURN, ig5.getTokens().get(0).getKind());
+		Assertions.assertEquals("LOOP", ig5.getTokens().get(0).getSemanticLabel());
+		Assertions.assertEquals("\u73AF Loop", ig5.getTokens().get(0).getDisplayText());
 		Assertions.assertEquals(List.of(
 				"Fee'in Ground", "City Three Army", "West City Three", "Fuyuan Mountain",
-				"Yuyuan Garden Railway", "Zursat Wae", "RETURN U1"
-		), semanticTokens(layout.row("IG5")));
-		Assertions.assertTrue(layout.row("IG5").getTokens().stream()
+				"Yuyuan Garden Railway", "Zursat Wae"
+		), viaStops(ig5));
+		Assertions.assertTrue(ig5.getTokens().stream()
 				.filter(token -> token.getKind() == RouteSignCorridorLayout.DisplayToken.Kind.STATION)
 				.noneMatch(token -> token.getDisplayText().matches(".* (U1|U|L2|HD|D2|C)(\\|.*)?")));
+		Assertions.assertEquals("\u7B2C\u4E00\u57CE\u897F |West City One", layout.row("X17").getTokens().get(0).getDisplayText());
+		Assertions.assertEquals("2\u7AD9", layout.row("X17").getTokens().get(1).getDisplayText());
 		Assertions.assertEquals(0, layout.getRows().stream().mapToInt(RouteSignCorridorLayout.RouteRowBox::getPlatformBadgeWidth).sum());
 		Assertions.assertTrue(layout.getRows().stream().flatMap(row -> row.getTokens().stream())
 				.noneMatch(token -> token.getSemanticLabel().startsWith("+")));
 	}
 
 	@Test
-	public void platformMastheadContainsOnlyPlatformId() {
+	public void platformMastheadNamesPlatformAndStation() {
 		final RouteSignCorridorLayout.Layout layout = fit(NorthTreetrunkRouteSignFixtures.u1Snapshot(), packagedText);
 		Assertions.assertEquals(52, layout.getCurrentBand().getHeight());
 		Assertions.assertEquals("U1", layout.getCurrentBand().getPlatformName());
-		Assertions.assertEquals("", layout.getCurrentBand().getStationName());
+		Assertions.assertEquals("\u6811\u56ED\u5317|North Treetrunk", layout.getCurrentBand().getStationName());
+		Assertions.assertEquals("", layout.getCurrentBand().getNearbyText());
 		Assertions.assertEquals(NorthTreetrunkRouteSignFixtures.U1, layout.getCurrentBand().getPlatformId());
 	}
 
 	@Test
-	public void continuationTextPlacesOptionalPlatformBeforeViaSuffixes() {
+	public void revisitsInTheViaListKeepTheirPlatform() {
 		final RouteSignCorridorLayout.DisplayToken withPlatform = token(fit(snapshot(List.of(route(1, "R1",
 				station(SELECTED_PLATFORM, SELECTED_STATION, "P1", "Current"),
 				station(2, 20, "N", "Next"),
 				stationWithName(3, SELECTED_STATION, "P2", "Origin|\u8D77\u70B9"),
 				station(4, 40, "T", "Terminal")
 		))), constantText(20)).row("R1"), RouteSignCorridorLayout.DisplayToken.Kind.CONTINUES);
-		Assertions.assertEquals("\u8D77\u70B9 P2 \u7ECF|Origin P2 Via", withPlatform.getDisplayText());
+		Assertions.assertEquals("\u8D77\u70B9 P2", withPlatform.getDisplayText());
+		Assertions.assertEquals("CONTINUES VIA ORIGIN P2", withPlatform.getSemanticLabel());
+		Assertions.assertEquals("P2", withPlatform.getPlatformLabel());
 
 		final RouteSignCorridorLayout.DisplayToken withoutPlatform = token(fit(snapshot(List.of(route(2, "R2",
 				station(SELECTED_PLATFORM, SELECTED_STATION, "P1", "Current"),
@@ -82,12 +88,12 @@ public final class RouteSignCorridorLayoutTest {
 				stationWithName(3, SELECTED_STATION, "", "Origin|\u8D77\u70B9"),
 				station(4, 40, "T", "Terminal")
 		))), constantText(20)).row("R2"), RouteSignCorridorLayout.DisplayToken.Kind.CONTINUES);
-		Assertions.assertEquals("\u8D77\u70B9 \u7ECF|Origin Via", withoutPlatform.getDisplayText());
+		Assertions.assertEquals("\u8D77\u70B9", withoutPlatform.getDisplayText());
 	}
 
 	@Test
-	public void circularReturnsUseLoopTextWhileOrdinaryReturnsStayUnchanged() {
-		final RouteSignCorridorLayout.Layout layout = fit(snapshot(List.of(
+	public void everyServiceEndingBackAtThisStationIsALoop() {
+		final RouteAssetRenderSnapshot snapshot = snapshot(List.of(
 				route(1, "Ordinary", RouteAssetRenderSnapshot.CircularState.NONE,
 						station(SELECTED_PLATFORM, SELECTED_STATION, "P1", "Current"),
 						station(2, 20, "N", "Next"),
@@ -100,18 +106,17 @@ public final class RouteSignCorridorLayoutTest {
 						station(SELECTED_PLATFORM, SELECTED_STATION, "P1", "Current"),
 						station(2, 20, "N", "Next"),
 						station(3, SELECTED_STATION, "P2", "Current"))
-		)), constantText(20));
+		));
 
-		final RouteSignCorridorLayout.DisplayToken ordinary = token(layout.row("Ordinary"), RouteSignCorridorLayout.DisplayToken.Kind.RETURN);
-		Assertions.assertEquals("\u8FD4\u56DE P2|RETURN P2", ordinary.getDisplayText());
-		Assertions.assertEquals("RETURN P2", ordinary.getSemanticLabel());
-		Assertions.assertEquals("P2", ordinary.getPlatformLabel());
-
-		for (final String routeName : List.of("Clockwise", "Anticlockwise")) {
-			final RouteSignCorridorLayout.DisplayToken loop = token(layout.row(routeName), RouteSignCorridorLayout.DisplayToken.Kind.RETURN);
-			Assertions.assertEquals("\u73AF Loop", loop.getDisplayText());
-			Assertions.assertEquals("LOOP", loop.getSemanticLabel());
-			Assertions.assertEquals("", loop.getPlatformLabel());
+		for (final String language : List.of("NORMAL", "CJK", "LATIN")) {
+			final RouteSignCorridorLayout.Layout layout = RouteSignCorridorLayout.fit(
+					RouteSignCorridorModel.tryBuild(snapshot).orElseThrow(), constantText(20), language).orElseThrow();
+			for (final String routeName : List.of("Ordinary", "Clockwise", "Anticlockwise")) {
+				final RouteSignCorridorLayout.DisplayToken loop = token(layout.row(routeName), RouteSignCorridorLayout.DisplayToken.Kind.RETURN);
+				Assertions.assertEquals("\u73AF Loop", loop.getDisplayText());
+				Assertions.assertEquals("LOOP", loop.getSemanticLabel());
+				Assertions.assertEquals("", loop.getPlatformLabel());
+			}
 		}
 	}
 
@@ -127,24 +132,29 @@ public final class RouteSignCorridorLayoutTest {
 		)));
 
 		final RouteSignCorridorLayout.Layout stepped = fit(snapshot, presetSensitiveText());
-		Assertions.assertEquals(13, stepped.getFontPreset().getCjkSize());
-		Assertions.assertEquals(List.of("Alpha", "Beta", "Gamma", "Delta"), semanticTokens(stepped.row("R1")));
+		Assertions.assertEquals(12, stepped.getFontPreset().getCjkSize());
+		Assertions.assertEquals(List.of("Alpha", "Beta", "Gamma"), viaStops(stepped.row("R1")));
+		Assertions.assertEquals("Delta", stepped.row("R1").getTokens().get(0).getSemanticLabel());
 		Assertions.assertTrue(layout(snapshot, oversizedText()).isEmpty());
 	}
 
 	@Test
-	public void everyIconReservationStaysInsideItsTokenAndRow() {
+	public void onlyAirportsReserveIconsAndIconsStayInsideTheirRow() {
 		final RouteSignCorridorLayout.Layout layout = fit(NorthTreetrunkRouteSignFixtures.dSnapshot(), packagedText);
-		boolean foundTwoIcons = false;
+		boolean foundAirport = false;
 		for (final RouteSignCorridorLayout.RouteRowBox row : layout.getRows()) {
 			for (final RouteSignCorridorLayout.DisplayToken token : row.getTokens()) {
+				Assertions.assertTrue(token.getIconCount() <= 1, "railway icons are not drawn on a railway sign");
 				Assertions.assertTrue(token.getIconX() >= token.getX() + token.getTextWidth());
 				Assertions.assertTrue(token.getIconX() + token.getIconsWidth() <= token.getX() + token.getUnitWidth());
 				Assertions.assertTrue(token.getX() + token.getUnitWidth() <= row.getTextX() + row.getTextWidth());
-				if (token.getIconCount() == 2) foundTwoIcons = true;
+				if (token.getIconCount() == 1) {
+					Assertions.assertTrue(token.getInterchange().hasAirport());
+					foundAirport = true;
+				}
 			}
 		}
-		Assertions.assertTrue(foundTwoIcons, "the D fixture must exercise a railway plus airport token");
+		Assertions.assertTrue(foundAirport, "the D fixture must exercise an airport token");
 	}
 
 	@Test
@@ -168,8 +178,11 @@ public final class RouteSignCorridorLayoutTest {
 		return RouteSignCorridorLayout.fit(RouteSignCorridorModel.tryBuild(snapshot).orElseThrow(), text, "NORMAL");
 	}
 
-	private static List<String> semanticTokens(RouteSignCorridorLayout.RouteRowBox row) {
-		return row.getTokens().stream().map(RouteSignCorridorLayout.DisplayToken::getSemanticLabel).toList();
+	private static List<String> viaStops(RouteSignCorridorLayout.RouteRowBox row) {
+		return row.getTokens().stream()
+				.filter(token -> token.getKind() == RouteSignCorridorLayout.DisplayToken.Kind.STATION ||
+						token.getKind() == RouteSignCorridorLayout.DisplayToken.Kind.CONTINUES)
+				.map(RouteSignCorridorLayout.DisplayToken::getSemanticLabel).toList();
 	}
 
 	private static RouteSignCorridorLayout.DisplayToken token(RouteSignCorridorLayout.RouteRowBox row,
@@ -203,9 +216,10 @@ public final class RouteSignCorridorLayoutTest {
 				token.getY() < y + height && token.getY() + token.getHeight() > y;
 	}
 
+	/** The first preset (terminal 17, via 13) is too wide; the second (16, 12) fits. Sizes arrive at four times scale. */
 	private static RouteAssetTextRasterizer presetSensitiveText() {
 		return (value, maxWidth, maxHeight, cjkSize, latinSize, padding, alignment, language) -> {
-			final int width = cjkSize == 14 ? 301 : cjkSize == 13 ? 60 : 10;
+			final int width = cjkSize == 17 * 4 || cjkSize == 13 * 4 ? 301 * 4 : 10 * 4;
 			final int boundedWidth = Math.min(maxWidth, width);
 			final int height = Math.min(maxHeight, Math.max(1, cjkSize));
 			return new RouteAssetTextRasterizer.RasterizedText(new byte[boundedWidth * height], boundedWidth, height);
@@ -214,7 +228,7 @@ public final class RouteSignCorridorLayoutTest {
 
 	private static RouteAssetTextRasterizer oversizedText() {
 		return (value, maxWidth, maxHeight, cjkSize, latinSize, padding, alignment, language) -> {
-			final int width = Math.min(maxWidth, 301);
+			final int width = Math.min(maxWidth, 301 * 4);
 			final int height = Math.min(maxHeight, Math.max(1, cjkSize));
 			return new RouteAssetTextRasterizer.RasterizedText(new byte[width * height], width, height);
 		};

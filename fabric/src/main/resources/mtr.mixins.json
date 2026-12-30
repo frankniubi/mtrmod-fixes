@@ -9,6 +9,7 @@
 		"RailTick1Mixin"
 	],
 	"client": [
+		"CameraSeatedMixin",
 		"ClientChunkLightUpdateMixin",
 		"ClientWorldRenderingMixin",
 		"PlayerRendererOffsetMixin"

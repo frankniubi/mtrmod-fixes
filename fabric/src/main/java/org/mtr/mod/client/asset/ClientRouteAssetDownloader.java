@@ -61,6 +61,8 @@ public final class ClientRouteAssetDownloader {
 	private final Set<Future<?>> activeWorkerFutures = ConcurrentHashMap.newKeySet();
 	private final ConcurrentHashMap<String, CompletableFuture<byte[]>> downloadsByHash = new ConcurrentHashMap<>();
 	private final AtomicLong cancellationEpoch = new AtomicLong();
+	private final AtomicLong receivedBytes = new AtomicLong();
+	private final AtomicInteger activeTransfers = new AtomicInteger();
 	private volatile String lastOrigin = "";
 
 	public ClientRouteAssetDownloader(ClientRouteAssetDiskCache diskCache, ExecutorService executor) {
@@ -169,6 +171,21 @@ public final class ClientRouteAssetDownloader {
 		originCircuitBreaker.onRevisionNotice();
 	}
 
+	/** A new server connection must not inherit a cooldown earned on the previous one. */
+	public void resetOriginHealth() {
+		originCircuitBreaker.reset();
+	}
+
+	/** Total bytes received over HTTP and packet fallback; the manager derives throughput from it. */
+	public long getReceivedBytes() {
+		return receivedBytes.get();
+	}
+
+	/** True while at least one HTTP or packet-fallback transfer is waiting for bytes. */
+	public boolean isTransferring() {
+		return activeTransfers.get() > 0;
+	}
+
 	OriginCircuitBreaker getOriginCircuitBreaker() {
 		return originCircuitBreaker;
 	}
@@ -212,12 +229,19 @@ public final class ClientRouteAssetDownloader {
 				return downloadWithPacketFallback(request, expectedCancellationEpoch, lastFailure == null ? circuitFailure : lastFailure);
 			}
 			boolean outcomeRecorded = false;
+			activeTransfers.incrementAndGet();
 			try {
 				final byte[] bytes = downloadOnce(request, expectedCancellationEpoch);
 				originCircuitBreaker.onSuccess(origin);
 				outcomeRecorded = true;
 				return bytes;
 			} catch (IOException exception) {
+				// cancelAll() aborts in-flight calls with IOException("Canceled"); that says nothing about the origin's health
+				if (!isCurrent(request, expectedCancellationEpoch)) {
+					final CancellationException cancellation = new CancellationException("Route asset download generation was cancelled");
+					cancellation.initCause(exception);
+					throw cancellation;
+				}
 				lastFailure = exception;
 				if (isNotFound(exception)) originCircuitBreaker.onNotFound(origin);
 				else originCircuitBreaker.onFailure(origin);
@@ -227,6 +251,7 @@ public final class ClientRouteAssetDownloader {
 				// downloadOnce before an HTTP result exists. Never leave a
 				// half-open probe permanently reserved in that case.
 				if (!outcomeRecorded) originCircuitBreaker.onAbandoned(origin);
+				activeTransfers.decrementAndGet();
 			}
 		}
 		return downloadWithPacketFallback(request, expectedCancellationEpoch, Objects.requireNonNull(lastFailure));
@@ -242,6 +267,7 @@ public final class ClientRouteAssetDownloader {
 			throw new IOException("Route asset packet fallback request failed", exception);
 		}
 		final byte[] bytes;
+		activeTransfers.incrementAndGet();
 		try {
 			bytes = fallback.get(RouteAssetProtocol.PACKET_FALLBACK_EXPIRY_MILLIS, TimeUnit.MILLISECONDS);
 		} catch (InterruptedException exception) {
@@ -255,7 +281,10 @@ public final class ClientRouteAssetDownloader {
 			final Throwable cause = exception.getCause();
 			if (cause instanceof IOException) throw (IOException) cause;
 			throw new IOException("Route asset packet fallback failed", cause);
+		} finally {
+			activeTransfers.decrementAndGet();
 		}
+		receivedBytes.addAndGet(bytes == null ? 0 : bytes.length);
 		checkCurrent(request, expectedCancellationEpoch);
 		if (bytes == null || bytes.length <= 0 || bytes.length > RouteAssetProtocol.MAX_PACKET_FALLBACK_OBJECT_BYTES || bytes.length > request.maximumBytes || request.expectedLength >= 0 && bytes.length != request.expectedLength) throw new IOException("Route asset packet fallback object length is invalid");
 		if (!RouteAssetHash.sha256(bytes).equals(request.expectedHash)) throw new IOException("Route asset packet fallback SHA-256 mismatch");
@@ -280,14 +309,18 @@ public final class ClientRouteAssetDownloader {
 		final byte[] document = downloadWithRetries(documentRequest, expectedCancellationEpoch);
 		checkCurrent(documentRequest, expectedCancellationEpoch);
 
-		final RouteAssetManifest previous = diskCache.loadManifest(request.getPayload().getServerId()).orElse(null);
+		final RouteAssetManifest previous;
 		final RouteAssetManifest next;
 		try {
 			if (request.getPayload().getMode() == RouteAssetNegotiation.Mode.SNAPSHOT) {
+				previous = diskCache.loadManifest(request.getPayload().getServerId()).orElse(null);
 				next = RouteAssetManifestCodec.decodeManifest(document);
 			} else if (request.getPayload().getMode() == RouteAssetNegotiation.Mode.DIFF) {
-				if (previous == null) throw new IOException("Route asset diff has no persisted parent");
 				final RouteAssetManifestDiff diff = RouteAssetManifestCodec.decodeDiff(document);
+				// A revision is the hash of the manifest body, so an in-memory manifest with the parent revision is the persisted parent
+				final RouteAssetManifest parentHint = request.getParentHint();
+				previous = parentHint != null && parentHint.getRevision().equals(diff.getParentRevision()) ? parentHint : diskCache.loadManifest(request.getPayload().getServerId()).orElse(null);
+				if (previous == null) throw new IOException("Route asset diff has no persisted parent");
 				if (!diff.getParentRevision().equals(previous.getRevision())) throw new IOException("Route asset diff parent mismatch");
 				next = diff.apply(previous);
 			} else {
@@ -305,10 +338,13 @@ public final class ClientRouteAssetDownloader {
 		checkCurrent(documentRequest, expectedCancellationEpoch);
 		if (diskCache.getSessionEpoch() != expectedCacheEpoch) throw new IOException("Route asset cache session changed before promotion");
 		diskCache.initialize();
+		// Presence only: objects were verified on admission and are verified again on decode
+		final Set<String> missingActiveHashes = new HashSet<>();
 		for (final String hash : activeHashes) {
+			if (diskCache.hasPng(hash)) continue;
 			checkCurrent(documentRequest, expectedCancellationEpoch);
 			if (diskCache.getSessionEpoch() != expectedCacheEpoch) throw new IOException("Route asset cache session changed during promotion");
-			diskCache.promotePngFromPriorVersions(hash);
+			if (!diskCache.promotePngFromPriorVersions(hash).isPresent()) missingActiveHashes.add(hash);
 		}
 		checkCurrent(documentRequest, expectedCancellationEpoch);
 		if (diskCache.getSessionEpoch() != expectedCacheEpoch) throw new IOException("Route asset cache session changed during promotion");
@@ -320,19 +356,20 @@ public final class ClientRouteAssetDownloader {
 		if (diskCache.getSessionEpoch() != expectedCacheEpoch) throw new IOException("Route asset cache session changed during synchronization");
 		final Set<String> previousHashes = new HashSet<>();
 		if (previous != null) previous.getEntries().values().forEach(entry -> previousHashes.add(entry.getHash()));
-		final Set<String> introducedActiveHashes = new LinkedHashSet<>(activeHashes);
-		if (request.getPayload().getMode() == RouteAssetNegotiation.Mode.DIFF) introducedActiveHashes.removeAll(previousHashes);
-		for (final String hash : activeHashes) if (diskCache.findPng(hash).isEmpty()) introducedActiveHashes.add(hash);
 		final long remainingCacheBytes = Math.max(0, cacheMaximumBytes - pruneResult.getRemainingBytes());
 		final DownloadBudget admissionBudget = new DownloadBudget(Math.min(RouteAssetProtocol.MAX_REVISION_DOWNLOAD_BYTES, remainingCacheBytes));
-		final List<String> missingIntroducedHashes = new ArrayList<>();
-		for (final String hash : introducedActiveHashes) {
-			if (diskCache.findPng(hash).isEmpty()) missingIntroducedHashes.add(hash);
-		}
-		progressListener.planned(missingIntroducedHashes.size());
-		final int completedObjects = downloadPngBatch(request, missingIntroducedHashes, budget, admissionBudget, generationCurrent, progressListener, expectedCancellationEpoch);
+		// Objects the diff introduced download first, then any older ones that went missing locally
+		final List<String> downloadHashes = new ArrayList<>();
+		final List<String> missingOlderHashes = new ArrayList<>();
+		final boolean diffMode = request.getPayload().getMode() == RouteAssetNegotiation.Mode.DIFF;
 		for (final String hash : activeHashes) {
-			if (diskCache.findPng(hash).isEmpty()) throw new IOException("Route asset object validation failed after synchronization");
+			if (missingActiveHashes.contains(hash)) (diffMode && previousHashes.contains(hash) ? missingOlderHashes : downloadHashes).add(hash);
+		}
+		downloadHashes.addAll(missingOlderHashes);
+		progressListener.planned(downloadHashes.size());
+		final int completedObjects = downloadPngBatch(request, downloadHashes, budget, admissionBudget, generationCurrent, progressListener, expectedCancellationEpoch);
+		for (final String hash : activeHashes) {
+			if (!diskCache.hasPng(hash)) throw new IOException("Route asset object validation failed after synchronization");
 		}
 		checkCurrent(documentRequest, expectedCancellationEpoch);
 		if (!diskCache.commitManifest(request.getMultiplayerAddress(), request.getPayload().getServerId(), next, expectedCacheEpoch, beforeManifestCommit)) throw new IOException("Route asset cache session changed before manifest commit");
@@ -364,7 +401,7 @@ public final class ClientRouteAssetDownloader {
 					final byte[] png = downloadWithRetries(pngRequest, expectedCancellationEpoch);
 					admissionBudget.consume(png.length);
 					diskCache.admitPng(hash, png);
-					progressListener.completed(completed.incrementAndGet(), hashes.size());
+					progressListener.completed(completed.incrementAndGet(), hashes.size(), transferBudget.getConsumedBytes());
 				} catch (Throwable throwable) {
 					failure.compareAndSet(null, throwable);
 					return;
@@ -468,6 +505,7 @@ public final class ClientRouteAssetDownloader {
 			if (read < 0) break;
 			if (read == 0) continue;
 			total += read;
+			receivedBytes.addAndGet(read);
 			if (total > maximumBytes) throw new IOException("Route asset response exceeds its byte limit");
 			request.budget.consume(read);
 			output.write(buffer, 0, read);
@@ -476,9 +514,13 @@ public final class ClientRouteAssetDownloader {
 	}
 
 	private void checkCurrent(DownloadRequest request, long expectedCancellationEpoch) {
-		if (cancellationEpoch.get() != expectedCancellationEpoch || !request.generationCurrent.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+		if (!isCurrent(request, expectedCancellationEpoch)) {
 			throw new CancellationException("Route asset download generation was cancelled");
 		}
+	}
+
+	private boolean isCurrent(DownloadRequest request, long expectedCancellationEpoch) {
+		return cancellationEpoch.get() == expectedCancellationEpoch && request.generationCurrent.getAsBoolean() && !Thread.currentThread().isInterrupted();
 	}
 
 	private static boolean isRedirect(int code) {
@@ -678,6 +720,10 @@ public final class ClientRouteAssetDownloader {
 	public interface ProgressListener {
 		void planned(int totalObjects);
 		void completed(int completedObjects, int totalObjects);
+
+		default void completed(int completedObjects, int totalObjects, long downloadedBytes) {
+			completed(completedObjects, totalObjects);
+		}
 	}
 
 	public static final class SyncResult {
