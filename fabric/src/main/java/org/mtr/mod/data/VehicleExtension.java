@@ -118,6 +118,9 @@ public class VehicleExtension extends Vehicle implements Utilities {
 								case AIRPLANE:
 									text = getStationText(thisRouteDestination, TranslationProvider.GUI_MTR_LAST_AIRPLANE_STATION_CJK, TranslationProvider.GUI_MTR_LAST_AIRPLANE_STATION);
 									break;
+								case BUS:
+									text = getStationText(thisRouteDestination, TranslationProvider.GUI_MTR_LAST_BUS_STATION_CJK, TranslationProvider.GUI_MTR_LAST_BUS_STATION);
+									break;
 								default:
 									text = TextHelper.literal("");
 							}

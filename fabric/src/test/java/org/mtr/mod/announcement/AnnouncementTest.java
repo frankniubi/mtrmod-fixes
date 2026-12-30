@@ -3,6 +3,14 @@ package org.mtr.mod.announcement;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mtr.core.data.ClientData;
+import org.mtr.core.data.Platform;
+import org.mtr.core.data.Position;
+import org.mtr.core.data.Route;
+import org.mtr.core.data.RoutePlatformData;
+import org.mtr.core.data.RouteType;
+import org.mtr.core.data.Station;
+import org.mtr.core.data.TransportMode;
 import org.mtr.libraries.com.google.gson.JsonObject;
 
 import java.nio.file.Files;
@@ -43,7 +51,7 @@ public final class AnnouncementTest {
 		final List<AnnouncementFacts.Line> lines = Arrays.asList(
 				new AnnouncementFacts.Line("5号线|Line 5", "5号线|Line 5", 0xFF0000),
 				new AnnouncementFacts.Line("5号线|Line 5", "5号线|Line 5", 0xFF0001),
-				new AnnouncementFacts.Line("可換鐵路|Railway Routes Changable", "铁路|railway services", 1),
+				new AnnouncementFacts.Line("铁路|Railway", "铁路|Railway", 1),
 				new AnnouncementFacts.Line("7号线|Line 7", "7号线|Line 7", 2),
 				new AnnouncementFacts.Line("8号线|Line 8", "8号线|Line 8", 3)
 		);
@@ -53,12 +61,101 @@ public final class AnnouncementTest {
 
 		final Map<String, String> values = facts.getSpokenValues(3);
 		Assertions.assertEquals("下一站，树园北。可转5号线、铁路、7号线。", AnnouncementTemplate.render(settings.voice.segments.get(0).template, values));
-		Assertions.assertEquals("Next station, North Treetrunk, terminus. Change for Line 5, railway services and Line 7.", AnnouncementTemplate.render(settings.voice.segments.get(1).terminusTemplate, values));
+		Assertions.assertEquals("Next station, North Treetrunk, terminus. Change for Line 5, Railway and Line 7.", AnnouncementTemplate.render(settings.voice.segments.get(1).terminusTemplate, values));
 
 		final List<String> messages = facts.getMessages(settings.chat).stream().map(message -> message.text).collect(Collectors.toList());
 		Assertions.assertEquals("下一站：树园北。 Next station: North Treetrunk.", messages.get(0));
 		Assertions.assertEquals("5号线 Line 5", messages.get(1));
+		Assertions.assertEquals("铁路 Railway", messages.get(3));
 		Assertions.assertEquals(6, messages.size());
+	}
+
+	@Test
+	public void readsRailwayAirportAndDeduplicatedBusInterchangeWordingFromRouteData() {
+		final ClientData data = new ClientData();
+		final Station hub = new Station(data);
+		hub.setName("国际枢纽|International Hub");
+		hub.setCorners(new Position(0, 0, 0), new Position(20, 10, 20));
+		data.stations.add(hub);
+
+		final Platform metroPlatform = new Platform(new Position(1, 1, 1), new Position(2, 1, 1), TransportMode.TRAIN, data);
+		final Platform hsrPlatform = new Platform(new Position(3, 1, 1), new Position(4, 1, 1), TransportMode.TRAIN, data);
+		final Platform airPlatform = new Platform(new Position(5, 1, 1), new Position(6, 1, 1), TransportMode.AIRPLANE, data);
+		final Platform busPlatform = new Platform(new Position(7, 1, 1), new Position(8, 1, 1), TransportMode.BUS, data);
+		data.platforms.add(metroPlatform);
+		data.platforms.add(hsrPlatform);
+		data.platforms.add(airPlatform);
+		data.platforms.add(busPlatform);
+
+		final Route currentRoute = new Route(TransportMode.TRAIN, data);
+		currentRoute.setName("1号线|Line 1");
+		currentRoute.setColor(0x00A878);
+		currentRoute.getRoutePlatforms().add(new RoutePlatformData(metroPlatform.getId()));
+		data.routes.add(currentRoute);
+
+		final Route hsr1 = new Route(TransportMode.TRAIN, data);
+		hsr1.setRouteType(RouteType.HIGH_SPEED);
+		hsr1.setName("高铁北线|HSR North");
+		hsr1.setColor(0x112233);
+		hsr1.getRoutePlatforms().add(new RoutePlatformData(hsrPlatform.getId()));
+		data.routes.add(hsr1);
+
+		final Route hsr2 = new Route(TransportMode.TRAIN, data);
+		hsr2.setRouteType(RouteType.HIGH_SPEED);
+		hsr2.setName("高铁南线|HSR South");
+		hsr2.setColor(0x223344);
+		hsr2.getRoutePlatforms().add(new RoutePlatformData(hsrPlatform.getId()));
+		data.routes.add(hsr2);
+
+		final Route air1 = new Route(TransportMode.AIRPLANE, data);
+		air1.setName("CA101");
+		air1.setColor(0x334455);
+		air1.getRoutePlatforms().add(new RoutePlatformData(airPlatform.getId()));
+		data.routes.add(air1);
+
+		final Route air2 = new Route(TransportMode.AIRPLANE, data);
+		air2.setName("MU202");
+		air2.setColor(0x445566);
+		air2.getRoutePlatforms().add(new RoutePlatformData(airPlatform.getId()));
+		data.routes.add(air2);
+
+		final Route bus1 = new Route(TransportMode.BUS, data);
+		bus1.setName("B101 科技园环线|Bus B101 Tech Park");
+		bus1.setColor(0x556677);
+		bus1.getRoutePlatforms().add(new RoutePlatformData(busPlatform.getId()));
+		data.routes.add(bus1);
+
+		final Route bus2 = new Route(TransportMode.BUS, data);
+		bus2.setRouteType(RouteType.HIGH_SPEED);
+		bus2.setName("B202 滨海快线|Bus B202 Coastal Express");
+		bus2.setColor(0x667788);
+		bus2.getRoutePlatforms().add(new RoutePlatformData(busPlatform.getId()));
+		data.routes.add(bus2);
+
+		final Route bus3 = new Route(TransportMode.BUS, data);
+		bus3.setName("B303 机场专线|Bus B303 Airport Shuttle");
+		bus3.setColor(0x778899);
+		bus3.getRoutePlatforms().add(new RoutePlatformData(busPlatform.getId()));
+		data.routes.add(bus3);
+
+		data.sync();
+
+		final AnnouncementFacts facts = AnnouncementFacts.read(data, currentRoute.getId(), 0, hub.getId(), metroPlatform.getId());
+		Assertions.assertNotNull(facts);
+		Assertions.assertEquals(Arrays.asList("铁路|Railway", "航班|Flights", "公交|Bus"), facts.interchanges.stream().map(line -> line.name).collect(Collectors.toList()));
+		Assertions.assertEquals(Arrays.asList("铁路|Railway", "航班|Flights", "公交|Bus"), facts.interchanges.stream().map(line -> line.spokenName).collect(Collectors.toList()));
+
+		final AnnouncementSettings settings = AnnouncementSettings.createDefault();
+		final Map<String, String> values = facts.getSpokenValues(5);
+		final String chineseVoice = AnnouncementTemplate.render(settings.voice.segments.get(0).template, values);
+		final String englishVoice = AnnouncementTemplate.render(settings.voice.segments.get(1).template, values);
+		Assertions.assertEquals("下一站，国际枢纽。可转铁路、航班、公交。", chineseVoice);
+		Assertions.assertEquals("Next station, International Hub. Change for Railway, Flights and Bus.", englishVoice);
+		Assertions.assertFalse(chineseVoice.contains("B101") || chineseVoice.contains("B202") || chineseVoice.contains("B303"));
+		Assertions.assertFalse(englishVoice.contains("B101") || englishVoice.contains("B202") || englishVoice.contains("B303"));
+
+		final List<String> messages = facts.getMessages(settings.chat).stream().map(message -> message.text).collect(Collectors.toList());
+		Assertions.assertEquals(Arrays.asList("下一站：国际枢纽。 Next station: International Hub.", "铁路 Railway", "航班 Flights", "公交 Bus"), messages);
 	}
 
 	@Test

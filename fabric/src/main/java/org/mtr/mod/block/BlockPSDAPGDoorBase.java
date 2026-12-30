@@ -13,23 +13,125 @@ import org.mtr.mod.render.RenderVehicleHelper;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.List;
+import java.util.function.Function;
 
 public abstract class BlockPSDAPGDoorBase extends BlockPSDAPGBase implements BlockWithEntity {
 
 	public static final BooleanProperty END = BooleanProperty.of("end");
 	public static final BooleanProperty UNLOCKED = BooleanProperty.of("unlocked");
 
+	public static EnumSide resolveEffectiveSide(
+			EnumSide declaredSide,
+			boolean expectedPartnerMatches,
+			boolean oppositePartnerMatchesOppositeSide,
+			boolean isTripleHorizontal
+	) {
+		final boolean effectiveRight = PlatformGateDoorLogic.resolveEffectiveSideRight(
+				declaredSide == EnumSide.RIGHT,
+				expectedPartnerMatches,
+				oppositePartnerMatchesOppositeSide,
+				isTripleHorizontal
+		);
+		return effectiveRight ? EnumSide.RIGHT : EnumSide.LEFT;
+	}
+
+	public static boolean isMatchingDoorLeaf(BlockState selfState, BlockState candidateState, boolean requireOppositeSide) {
+		if (!(selfState.getBlock().data instanceof BlockPSDAPGDoorBase) || !selfState.isOf(candidateState.getBlock())) {
+			return false;
+		}
+		if (selfState.getBlock().data instanceof TripleHorizontalBlock || candidateState.getBlock().data instanceof TripleHorizontalBlock) {
+			return false;
+		}
+		if (IBlock.getStatePropertySafe(selfState, FACING) != IBlock.getStatePropertySafe(candidateState, FACING)) {
+			return false;
+		}
+		if (IBlock.getStatePropertySafe(selfState, HALF) != IBlock.getStatePropertySafe(candidateState, HALF)) {
+			return false;
+		}
+		return !requireOppositeSide || IBlock.getStatePropertySafe(selfState, SIDE) != IBlock.getStatePropertySafe(candidateState, SIDE);
+	}
+
+	public static EnumSide resolveEffectiveSide(BlockPos pos, BlockState state, @Nullable Function<BlockPos, BlockState> stateLookup) {
+		final EnumSide declaredSide = IBlock.getStatePropertySafe(state, SIDE);
+		if (stateLookup == null || !(state.getBlock().data instanceof BlockPSDAPGDoorBase)) {
+			return declaredSide;
+		}
+		final boolean isTriple = state.getBlock().data instanceof TripleHorizontalBlock;
+		if (isTriple) {
+			return declaredSide;
+		}
+		final Direction facing = IBlock.getStatePropertySafe(state, FACING);
+		final Direction expectedPartnerDir = declaredSide == EnumSide.RIGHT ? facing.rotateYCounterclockwise() : facing.rotateYClockwise();
+		final boolean expectedMatches = isMatchingDoorLeaf(state, stateLookup.apply(pos.offset(expectedPartnerDir)), false);
+		final boolean oppositeMatches = !expectedMatches && isMatchingDoorLeaf(state, stateLookup.apply(pos.offset(expectedPartnerDir.getOpposite())), true);
+		return resolveEffectiveSide(declaredSide, expectedMatches, oppositeMatches, false);
+	}
+
+	public static Direction resolvePartnerDirection(BlockPos pos, BlockState state, @Nullable Function<BlockPos, BlockState> stateLookup) {
+		final Direction facing = IBlock.getStatePropertySafe(state, FACING);
+		final EnumSide effectiveSide = resolveEffectiveSide(pos, state, stateLookup);
+		return effectiveSide == EnumSide.RIGHT ? facing.rotateYCounterclockwise() : facing.rotateYClockwise();
+	}
+
+	public static boolean isDoorUnlocked(BlockState state, BlockPos pos, @Nullable Function<BlockPos, BlockState> stateLookup) {
+		if (!(state.getBlock().data instanceof BlockPSDAPGDoorBase)) {
+			return false;
+		}
+		if (!IBlock.getStatePropertySafe(state, UNLOCKED)) {
+			return false;
+		}
+		if (stateLookup == null) {
+			return true;
+		}
+		final DoubleBlockHalf half = IBlock.getStatePropertySafe(state, HALF);
+		final BlockState verticalTwin = stateLookup.apply(half == DoubleBlockHalf.UPPER ? pos.down() : pos.up());
+		if (state.isOf(verticalTwin.getBlock()) && !IBlock.getStatePropertySafe(verticalTwin, UNLOCKED)) {
+			return false;
+		}
+		final Direction facing = IBlock.getStatePropertySafe(state, FACING);
+		if (state.getBlock().data instanceof TripleHorizontalBlock) {
+			final boolean isCenter = IBlock.getStatePropertySafe(state, TripleHorizontalBlock.CENTER);
+			final EnumSide declaredSide = IBlock.getStatePropertySafe(state, SIDE);
+			final Direction cw = facing.rotateYClockwise();
+			final Direction ccw = facing.rotateYCounterclockwise();
+			if (isCenter) {
+				return isSameDoorUnlockedOrAbsent(state, stateLookup.apply(pos.offset(cw)))
+						&& isSameDoorUnlockedOrAbsent(state, stateLookup.apply(pos.offset(ccw)));
+			}
+			final Direction inward = declaredSide == EnumSide.LEFT ? cw : ccw;
+			return isSameDoorUnlockedOrAbsent(state, stateLookup.apply(pos.offset(inward)))
+					&& isSameDoorUnlockedOrAbsent(state, stateLookup.apply(pos.offset(inward, 2)));
+		}
+		final Direction partnerDir = resolvePartnerDirection(pos, state, stateLookup);
+		final BlockState partnerState = stateLookup.apply(pos.offset(partnerDir));
+		return !isMatchingDoorLeaf(state, partnerState, false) || IBlock.getStatePropertySafe(partnerState, UNLOCKED);
+	}
+
+	private static boolean isSameDoorUnlockedOrAbsent(BlockState selfState, BlockState candidateState) {
+		if (!selfState.isOf(candidateState.getBlock())) {
+			return true;
+		}
+		if (IBlock.getStatePropertySafe(selfState, FACING) != IBlock.getStatePropertySafe(candidateState, FACING)
+				|| IBlock.getStatePropertySafe(selfState, HALF) != IBlock.getStatePropertySafe(candidateState, HALF)) {
+			return true;
+		}
+		return IBlock.getStatePropertySafe(candidateState, UNLOCKED);
+	}
+
 	@Nonnull
 	@Override
 	public BlockState getStateForNeighborUpdate2(BlockState state, Direction direction, BlockState neighborState, WorldAccess world, BlockPos pos, BlockPos neighborPos) {
-		if (IBlock.getSideDirection(state) == direction && !neighborState.isOf(new Block(this))) {
+		final Direction expectedSideDir = IBlock.getSideDirection(state);
+		if (expectedSideDir == direction && !neighborState.isOf(new Block(this))
+				&& !isMatchingDoorLeaf(state, world.getBlockState(pos.offset(expectedSideDir.getOpposite())), true)) {
 			return Blocks.getAirMapped().getDefaultState();
 		} else {
 			final BlockState superState = super.getStateForNeighborUpdate2(state, direction, neighborState, world, pos, neighborPos);
 			if (superState.getBlock().equals(Blocks.getAirMapped())) {
 				return superState;
 			} else {
-				final boolean end = world.getBlockState(pos.offset(IBlock.getSideDirection(state).getOpposite())).getBlock().data instanceof BlockPSDAPGGlassEndBase;
+				final Direction partnerDir = resolvePartnerDirection(pos, state, world::getBlockState);
+				final boolean end = world.getBlockState(pos.offset(partnerDir.getOpposite())).getBlock().data instanceof BlockPSDAPGGlassEndBase;
 				return superState.with(new Property<>(END.data), end);
 			}
 		}
@@ -41,8 +143,9 @@ public abstract class BlockPSDAPGDoorBase extends BlockPSDAPGBase implements Blo
 		if (IBlock.getStatePropertySafe(state, HALF) == DoubleBlockHalf.UPPER) {
 			offsetPos = offsetPos.down();
 		}
-		if (IBlock.getStatePropertySafe(state, SIDE) == EnumSide.RIGHT) {
-			offsetPos = offsetPos.offset(IBlock.getSideDirection(state));
+		final BlockState lowerState = world.getBlockState(offsetPos);
+		if (resolveEffectiveSide(offsetPos, lowerState, world::getBlockState) == EnumSide.RIGHT) {
+			offsetPos = offsetPos.offset(resolvePartnerDirection(offsetPos, lowerState, world::getBlockState));
 		}
 		IBlock.onBreakCreative(world, player, offsetPos);
 		super.onBreak2(world, pos, state, player);
@@ -141,22 +244,38 @@ public abstract class BlockPSDAPGDoorBase extends BlockPSDAPGBase implements Blo
 
 	private static void lockDoor(World world, BlockPos pos, BlockState state, boolean unlocked) {
 		final Direction facing = IBlock.getStatePropertySafe(state, FACING);
-		final BlockPos leftPos = pos.offset(facing.rotateYCounterclockwise());
-		final BlockPos rightPos = pos.offset(facing.rotateYClockwise());
-		final BlockState leftState = world.getBlockState(leftPos);
-		final BlockState rightState = world.getBlockState(rightPos);
-
-		if (leftState.isOf(state.getBlock())) {
-			final BlockState toggled = leftState.with(new Property<>(UNLOCKED.data), unlocked);
-			world.setBlockState(leftPos, toggled);
-		}
-
-		if (rightState.isOf(state.getBlock())) {
-			final BlockState toggled = rightState.with(new Property<>(UNLOCKED.data), unlocked);
-			world.setBlockState(rightPos, toggled);
+		if (state.getBlock().data instanceof TripleHorizontalBlock) {
+			final boolean isCenter = IBlock.getStatePropertySafe(state, TripleHorizontalBlock.CENTER);
+			final EnumSide declaredSide = IBlock.getStatePropertySafe(state, SIDE);
+			final Direction cw = facing.rotateYClockwise();
+			final Direction ccw = facing.rotateYCounterclockwise();
+			if (isCenter) {
+				setUnlockedIfSameDoor(world, pos.offset(cw), state, unlocked);
+				setUnlockedIfSameDoor(world, pos.offset(ccw), state, unlocked);
+			} else {
+				final Direction inward = declaredSide == EnumSide.LEFT ? cw : ccw;
+				setUnlockedIfSameDoor(world, pos.offset(inward), state, unlocked);
+				setUnlockedIfSameDoor(world, pos.offset(inward, 2), state, unlocked);
+			}
+		} else {
+			final Direction partnerDir = resolvePartnerDirection(pos, state, world::getBlockState);
+			final BlockPos partnerPos = pos.offset(partnerDir);
+			final BlockState partnerState = world.getBlockState(partnerPos);
+			if (isMatchingDoorLeaf(state, partnerState, false)) {
+				world.setBlockState(partnerPos, partnerState.with(new Property<>(UNLOCKED.data), unlocked));
+			}
 		}
 
 		world.setBlockState(pos, state.with(new Property<>(UNLOCKED.data), unlocked));
+	}
+
+	private static void setUnlockedIfSameDoor(World world, BlockPos targetPos, BlockState selfState, boolean unlocked) {
+		final BlockState targetState = world.getBlockState(targetPos);
+		if (targetState.isOf(selfState.getBlock())
+				&& IBlock.getStatePropertySafe(selfState, FACING) == IBlock.getStatePropertySafe(targetState, FACING)
+				&& IBlock.getStatePropertySafe(selfState, HALF) == IBlock.getStatePropertySafe(targetState, HALF)) {
+			world.setBlockState(targetPos, targetState.with(new Property<>(UNLOCKED.data), unlocked));
+		}
 	}
 
 	@Nullable
@@ -186,11 +305,12 @@ public abstract class BlockPSDAPGDoorBase extends BlockPSDAPGBase implements Blo
 		}
 
 		public double getDoorValue() {
+			final World world = getWorld2();
+			final BlockPos pos = getPos2();
 			final BlockState state = getCachedState2();
-			final Direction facing = IBlock.getStatePropertySafe(state, FACING);
-			final Direction otherDirection = IBlock.getStatePropertySafe(state, SIDE) == EnumSide.RIGHT ? facing.rotateYCounterclockwise() : facing.rotateYClockwise();
-			final BlockEntityBase blockEntityBase1 = getBottomBlockEntity(getWorld2(), getPos2());
-			final BlockEntityBase blockEntityBase2 = getBottomBlockEntity(getWorld2(), getPos2().offset(otherDirection));
+			final Direction otherDirection = resolvePartnerDirection(pos, state, world == null ? null : world::getBlockState);
+			final BlockEntityBase blockEntityBase1 = getBottomBlockEntity(world, pos);
+			final BlockEntityBase blockEntityBase2 = getBottomBlockEntity(world, pos.offset(otherDirection));
 			return Math.max(blockEntityBase1 == null ? 0 : blockEntityBase1.doorValue, blockEntityBase2 == null ? 0 : blockEntityBase2.doorValue);
 		}
 
@@ -229,8 +349,7 @@ public abstract class BlockPSDAPGDoorBase extends BlockPSDAPGBase implements Blo
 				return false;
 			}
 
-			final Direction facing = IBlock.getStatePropertySafe(state, FACING);
-			final Direction otherDirection = IBlock.getStatePropertySafe(state, SIDE) == EnumSide.RIGHT ? facing.rotateYCounterclockwise() : facing.rotateYClockwise();
+			final Direction otherDirection = resolvePartnerDirection(pos, state, world::getBlockState);
 
 			for (int i = 2; i <= REDSTONE_DETECT_DEPTH; i++) {
 				final BlockPos checkPos = pos.down(i);

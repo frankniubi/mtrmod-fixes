@@ -223,7 +223,7 @@ public class WidgetMap extends ClickableWidgetExtension implements IGui {
 
 	private <T extends SavedRailBase<T, U>, U extends AreaBase<U, T>> void drawAreas(GraphicsHolder graphicsHolder, ObjectArraySet<U> areas) {
 		for (final U area : areas) {
-			if (canDrawAreaText(area)) {
+			if (area.isTransportMode(transportMode) && canDrawAreaText(area)) {
 				final Position position = area.getCenter();
 				final String additionalString;
 				if (area instanceof Station) {

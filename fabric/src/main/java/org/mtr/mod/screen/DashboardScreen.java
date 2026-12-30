@@ -200,7 +200,7 @@ public class DashboardScreen extends ScreenExtension implements IGui {
 					if (editingArea == null) {
 						dashboardList.setData(MinecraftClientData.convertDataSet(MinecraftClientData.getDashboardInstance().stations), true, true, true, false, false, true);
 					} else {
-						dashboardList.setData(MinecraftClientData.convertDataSet(editingArea.savedRails), true, false, true, false, false, false);
+						dashboardList.setData(MinecraftClientData.getFilteredDataSet(transportMode, editingArea.savedRails), true, false, true, false, false, false);
 					}
 					break;
 				case ROUTES:

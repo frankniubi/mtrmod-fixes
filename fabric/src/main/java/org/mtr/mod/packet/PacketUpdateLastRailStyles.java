@@ -100,7 +100,7 @@ public final class PacketUpdateLastRailStyles extends PacketHandler {
 		private static Object2ObjectAVLTreeMap<TransportMode, ObjectArrayList<String>> getDefaultStyles() {
 			final Object2ObjectAVLTreeMap<TransportMode, ObjectArrayList<String>> stylesForTransportMode = new Object2ObjectAVLTreeMap<>();
 			for (final TransportMode transportMode : TransportMode.values()) {
-				stylesForTransportMode.put(transportMode, transportMode == TransportMode.BOAT ? new ObjectArrayList<>() : ObjectArrayList.of(CustomResourceLoader.DEFAULT_RAIL_ID));
+				stylesForTransportMode.put(transportMode, transportMode == TransportMode.BOAT || transportMode == TransportMode.BUS ? new ObjectArrayList<>() : ObjectArrayList.of(CustomResourceLoader.DEFAULT_RAIL_ID));
 			}
 			return stylesForTransportMode;
 		}

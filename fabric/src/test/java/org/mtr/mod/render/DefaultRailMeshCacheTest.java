@@ -41,6 +41,7 @@ public final class DefaultRailMeshCacheTest {
 		Assertions.assertTrue(invokeBoolean(isEligible, true, TransportMode.TRAIN, Collections.singletonList("default"), false));
 		Assertions.assertFalse(invokeBoolean(isEligible, false, TransportMode.TRAIN, Collections.singletonList("default"), false), "coloured or flashing rails must stay on the dynamic path");
 		Assertions.assertFalse(invokeBoolean(isEligible, true, TransportMode.BOAT, Collections.singletonList("default"), false), "only TRAIN rails use the cached default geometry");
+		Assertions.assertFalse(invokeBoolean(isEligible, true, TransportMode.BUS, Collections.singletonList("default"), false), "BUS rails must stay off the TRAIN default rail cache");
 		Assertions.assertFalse(invokeBoolean(isEligible, true, TransportMode.TRAIN, Collections.singletonList("custom"), false), "custom-only styles need their resource renderers");
 		Assertions.assertFalse(invokeBoolean(isEligible, true, TransportMode.TRAIN, Arrays.asList("default", "custom"), false), "mixed styles must preserve custom resource rendering");
 		Assertions.assertFalse(invokeBoolean(isEligible, true, TransportMode.TRAIN, Collections.singletonList("default"), true), "defaultRail3D replaces the two-dimensional default rail");

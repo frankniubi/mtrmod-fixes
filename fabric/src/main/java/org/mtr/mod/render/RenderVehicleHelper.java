@@ -1,11 +1,13 @@
 package org.mtr.mod.render;
 
 import org.mtr.core.tool.Utilities;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.mapping.holder.*;
 import org.mtr.mapping.mapper.GraphicsHolder;
 import org.mtr.mod.Init;
 import org.mtr.mod.Items;
 import org.mtr.mod.block.BlockPSDAPGDoorBase;
+import org.mtr.mod.block.PlatformGateDoorLogic;
 import org.mtr.mod.block.PlatformHelper;
 
 public class RenderVehicleHelper {
@@ -17,6 +19,15 @@ public class RenderVehicleHelper {
 	private static final double RIDE_STEP_THRESHOLD = 0.75;
 	private static final double WEATHER_COVER_MIN_Y_OFFSET = 0.5;
 	private static final double WEATHER_COVER_HEAD_Y_OFFSET = 1.5;
+
+	/**
+	 * Resolves whether a vehicle doorway may open given nearby platform blocks and unlocked/locked platform gates.
+	 * A brush-locked ({@code unlocked=false}) gate aligned with (or at least as close as) any unlocked gate blocks
+	 * the vehicle doorway even when {@link PlatformHelper} blocks sit directly beneath it.
+	 */
+	public static boolean shouldOpenVehicleDoorway(boolean hasPlatform, double nearestUnlockedGateDistSq, double nearestLockedGateDistSq) {
+		return PlatformGateDoorLogic.shouldOpenVehicleDoorway(hasPlatform, nearestUnlockedGateDistSq, nearestLockedGateDistSq);
+	}
 
 	/**
 	 * @return whether the doorway is close to platform blocks, unlocked platform screen doors, or unlocked automatic platform gates
@@ -50,7 +61,12 @@ public class RenderVehicleHelper {
 		final int endY = (int) Math.floor(maxY + CHECK_DOOR_RADIUS_Y);
 		final int startZ = (int) Math.floor(minZ - checkDoorRadiusXZ);
 		final int endZ = (int) Math.floor(maxZ + checkDoorRadiusXZ);
-		boolean canOpenDoors = false;
+		final double doorwayCenterX = (minX + maxX) * 0.5;
+		final double doorwayCenterZ = (minZ + maxZ) * 0.5;
+		boolean hasPlatform = false;
+		double nearestUnlockedGateDistSq = Double.POSITIVE_INFINITY;
+		double nearestLockedGateDistSq = Double.POSITIVE_INFINITY;
+		ObjectArrayList<BlockPSDAPGDoorBase.BlockEntityBase> unlockedDoorEntities = null;
 
 		for (int checkX = startX; checkX <= endX; checkX++) {
 			for (int checkY = startY; checkY <= endY; checkY++) {
@@ -59,18 +75,36 @@ public class RenderVehicleHelper {
 					final BlockState blockState = clientWorld.getBlockState(checkPos);
 					final Block block = blockState.getBlock();
 					if (block.data instanceof PlatformHelper) {
-						canOpenDoors = true;
-					} else if (block.data instanceof BlockPSDAPGDoorBase && blockState.get(new Property<>(BlockPSDAPGDoorBase.UNLOCKED.data))) {
-						canOpenDoors = true;
-						final BlockEntity blockEntity = clientWorld.getBlockEntity(checkPos);
-						if (blockEntity != null && blockEntity.data instanceof BlockPSDAPGDoorBase.BlockEntityBase) {
-							((BlockPSDAPGDoorBase.BlockEntityBase) blockEntity.data).setDoorValue(doorValue);
+						hasPlatform = true;
+					} else if (block.data instanceof BlockPSDAPGDoorBase) {
+						final double dx = (checkX + 0.5) - doorwayCenterX;
+						final double dz = (checkZ + 0.5) - doorwayCenterZ;
+						final double distSq = dx * dx + dz * dz;
+						if (BlockPSDAPGDoorBase.isDoorUnlocked(blockState, checkPos, clientWorld::getBlockState)) {
+							if (distSq < nearestUnlockedGateDistSq) {
+								nearestUnlockedGateDistSq = distSq;
+							}
+							final BlockEntity blockEntity = clientWorld.getBlockEntity(checkPos);
+							if (blockEntity != null && blockEntity.data instanceof BlockPSDAPGDoorBase.BlockEntityBase) {
+								if (unlockedDoorEntities == null) {
+									unlockedDoorEntities = new ObjectArrayList<>(4);
+								}
+								unlockedDoorEntities.add((BlockPSDAPGDoorBase.BlockEntityBase) blockEntity.data);
+							}
+						} else if (distSq < nearestLockedGateDistSq) {
+							nearestLockedGateDistSq = distSq;
 						}
 					}
 				}
 			}
 		}
 
+		final boolean canOpenDoors = shouldOpenVehicleDoorway(hasPlatform, nearestUnlockedGateDistSq, nearestLockedGateDistSq);
+		if (canOpenDoors && unlockedDoorEntities != null) {
+			for (int i = 0, n = unlockedDoorEntities.size(); i < n; i++) {
+				unlockedDoorEntities.get(i).setDoorValue(doorValue);
+			}
+		}
 		return canOpenDoors;
 	}
 

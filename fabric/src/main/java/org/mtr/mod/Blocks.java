@@ -35,6 +35,7 @@ public final class Blocks {
 		CABLE_CAR_NODE_UPPER = registerBlockWithBlockItem(new Identifier(Init.MOD_ID, "cable_car_node_upper"), () -> new Block(new BlockNode.BlockContinuousMovementNode(true, false)), CreativeModeTabs.CORE);
 		CABLE_CAR_NODE_STATION = registerBlockWithBlockItem(new Identifier(Init.MOD_ID, "cable_car_node_station"), () -> new Block(new BlockNode.BlockContinuousMovementNode(false, true)), CreativeModeTabs.CORE);
 		AIRPLANE_NODE = registerBlockWithBlockItem(new Identifier(Init.MOD_ID, "airplane_node"), () -> new Block(new BlockNode(TransportMode.AIRPLANE)), CreativeModeTabs.CORE);
+		BUS_NODE = registerBlockWithBlockItem(new Identifier(Init.MOD_ID, "bus_node"), () -> new Block(new BlockNode(TransportMode.BUS)), CreativeModeTabs.CORE);
 
 		// Doors
 		APG_DOOR = registerBlock(new Identifier(Init.MOD_ID, "apg_door"), () -> new Block(new BlockAPGDoor()));
@@ -262,6 +263,7 @@ public final class Blocks {
 	public static final BlockRegistryObject ARRIVAL_PROJECTOR_1_MEDIUM;
 	public static final BlockRegistryObject ARRIVAL_PROJECTOR_1_SMALL;
 	public static final BlockRegistryObject BOAT_NODE;
+	public static final BlockRegistryObject BUS_NODE;
 	public static final BlockRegistryObject CABLE_CAR_NODE_LOWER;
 	public static final BlockRegistryObject CABLE_CAR_NODE_STATION;
 	public static final BlockRegistryObject CABLE_CAR_NODE_UPPER;

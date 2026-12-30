@@ -90,6 +90,71 @@ public final class NearbyInterchangeRenderingTest {
 	}
 
 	@Test
+	public void serverMirrorAndRendererDeduplicateBusInterchangesToBusLabelOnly() {
+		final ClientData data = new ClientData();
+		final Station origin = station(data, "起点|Origin", 0);
+		final Station hub = station(data, "中心广场|Central Plaza", 20);
+		final Platform first = platform(data, 1);
+		final Platform second = platform(data, 21);
+		final Platform busStop = new Platform(new Position(22, 1, 1), new Position(23, 1, 1), TransportMode.BUS, data);
+		busStop.setName("B1");
+		data.platforms.add(busStop);
+
+		final Route metro = new Route(TransportMode.TRAIN, data);
+		metro.setName("1号线|Line 1");
+		metro.setColor(0x14755E);
+		metro.getRoutePlatforms().add(new RoutePlatformData(first.getId()));
+		metro.getRoutePlatforms().add(new RoutePlatformData(second.getId()));
+		data.routes.add(metro);
+
+		final Route bus1 = new Route(TransportMode.BUS, data);
+		bus1.setName("B101 科技园环线|Bus B101 Tech Park");
+		bus1.setColor(0x00A878);
+		bus1.getRoutePlatforms().add(new RoutePlatformData(busStop.getId()));
+		data.routes.add(bus1);
+
+		final Route bus2 = new Route(TransportMode.BUS, data);
+		bus2.setName("B202 滨海快线|Bus B202 Express");
+		bus2.setColor(0x1E88E5);
+		bus2.getRoutePlatforms().add(new RoutePlatformData(busStop.getId()));
+		data.routes.add(bus2);
+
+		final Route bus3 = new Route(TransportMode.BUS, data);
+		bus3.setName("B303 机场巴士|Bus B303 Airport");
+		bus3.setColor(0xF57C00);
+		bus3.getRoutePlatforms().add(new RoutePlatformData(busStop.getId()));
+		data.routes.add(bus3);
+
+		data.sync();
+
+		final RouteAssetDataMirror.PlatformSnapshot materialized = RouteAssetDataMirror.materializePlatform(data, first.getId(), data.stationIdMap::get);
+		final RouteAssetRenderSnapshot.Interchange interchange = materialized.getRoutes().get(0).getStations().get(1).getInterchange();
+		Assertions.assertEquals(List.of("公交|Bus"), interchange.getNames());
+		Assertions.assertEquals(1, interchange.getColors().size());
+
+		final List<String> rasterizedTexts = new java.util.ArrayList<>();
+		final RouteAssetTextRasterizer recording = (value, maxWidth, maxHeight, cjkSize, latinSize, padding, alignment, language) -> {
+			rasterizedTexts.add(value);
+			return new RouteAssetTextRasterizer.RasterizedText(new byte[]{(byte) 0xFF}, 1, 1);
+		};
+		final RouteAssetRenderSnapshot snapshot = RouteAssetRenderSnapshot.builder()
+				.selectedPlatformId(first.getId())
+				.selectedStationId(origin.getId())
+				.platformDisplayName(first.getName())
+				.routeMapPurpose(RouteMapPurpose.ROUTE_SIGN)
+				.vertical(true)
+				.aspectRatio(37F / 22)
+				.routes(materialized.getRoutes())
+				.build();
+		new RouteAssetRenderer().render(key(RouteMapPurpose.ROUTE_SIGN, "NORMAL"), snapshot, recording, sources);
+		Assertions.assertTrue(rasterizedTexts.contains("公交|Bus"), "route sign must render 公交|Bus");
+		Assertions.assertTrue(rasterizedTexts.stream().noneMatch(t -> t.contains("B101") || t.contains("B202") || t.contains("B303")),
+				"route sign must never render full bus route names");
+		Assertions.assertEquals(1, rasterizedTexts.stream().filter(t -> t.equals("公交|Bus")).count(),
+				"route sign must render 公交|Bus once even with 3 bus routes");
+	}
+
+	@Test
 	public void currentInStationTransfersRemainHiddenBesideNearbyTransfers() throws Exception {
 		final RouteAssetRenderer renderer = new RouteAssetRenderer();
 		final RouteAssetRenderSnapshot.Interchange combined = new RouteAssetRenderSnapshot.Interchange(

@@ -5,6 +5,7 @@ const ICONS = {
 	"BOAT": "directions_boat",
 	"CABLE_CAR": "airline_seat_recline_extra",
 	"AIRPLANE": "flight",
+	"BUS": "directions_bus",
 };
 
 @Pipe({
@@ -14,7 +15,7 @@ const ICONS = {
 })
 export class FormatIconPipe implements PipeTransform {
 
-	transform(text: "TRAIN" | "BOAT" | "CABLE_CAR" | "AIRPLANE"): string {
+	transform(text: "TRAIN" | "BOAT" | "CABLE_CAR" | "AIRPLANE" | "BUS"): string {
 		return ICONS[text];
 	}
 }

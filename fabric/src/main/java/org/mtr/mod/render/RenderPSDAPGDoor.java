@@ -42,11 +42,12 @@ public class RenderPSDAPGDoor<T extends BlockPSDAPGDoorBase.BlockEntityBase> ext
 		entity.tick(tickDelta);
 
 		final BlockPos blockPos = entity.getPos2();
-		final Direction facing = IBlock.getStatePropertySafe(world, blockPos, BlockPSDAPGDoorBase.FACING);
-		final boolean side = IBlock.getStatePropertySafe(world, blockPos, BlockPSDAPGDoorBase.SIDE) == EnumSide.RIGHT;
-		final boolean half = IBlock.getStatePropertySafe(world, blockPos, BlockPSDAPGDoorBase.HALF) == DoubleBlockHalf.UPPER;
-		final boolean end = IBlock.getStatePropertySafe(world, blockPos, BlockPSDAPGDoorBase.END);
-		final boolean unlocked = IBlock.getStatePropertySafe(world, blockPos, BlockPSDAPGDoorBase.UNLOCKED);
+		final BlockState blockState = world.getBlockState(blockPos);
+		final Direction facing = IBlock.getStatePropertySafe(blockState, BlockPSDAPGDoorBase.FACING);
+		final boolean side = BlockPSDAPGDoorBase.resolveEffectiveSide(blockPos, blockState, world::getBlockState) == EnumSide.RIGHT;
+		final boolean half = IBlock.getStatePropertySafe(blockState, BlockPSDAPGDoorBase.HALF) == DoubleBlockHalf.UPPER;
+		final boolean end = IBlock.getStatePropertySafe(blockState, BlockPSDAPGDoorBase.END);
+		final boolean unlocked = IBlock.getStatePropertySafe(blockState, BlockPSDAPGDoorBase.UNLOCKED);
 		final double open = Math.min(entity.getDoorValue(), type >= 3 ? 0.75F : 1);
 
 		final StoredMatrixTransformations storedMatrixTransformations = new StoredMatrixTransformations(0.5 + entity.getPos2().getX(), entity.getPos2().getY(), 0.5 + entity.getPos2().getZ());
@@ -78,7 +79,7 @@ public class RenderPSDAPGDoor<T extends BlockPSDAPGDoorBase.BlockEntityBase> ext
 			case 2:
 				if (half) {
 					final Block block = world.getBlockState(blockPos.offset(side ? facing.rotateYClockwise() : facing.rotateYCounterclockwise())).getBlock();
-					if (block.data instanceof BlockAPGGlass || block.data instanceof BlockAPGGlassEnd) {
+					if (block.data instanceof BlockAPGGlass || (block.data instanceof BlockPSDAPGGlassEndBase && !(block.data instanceof BlockPSDGlassEnd))) {
 						MainRenderer.scheduleRender(new Identifier(String.format("mtr:textures/block/apg_door_light_%s.png", open > 0 ? "on" : "off")), false, open > 0 ? QueuedRenderLayer.LIGHT_TRANSLUCENT : QueuedRenderLayer.EXTERIOR, (graphicsHolderNew, offset) -> {
 							storedMatrixTransformationsLight.transform(graphicsHolderNew, offset);
 							graphicsHolderNew.translate(side ? -0.515625 : 0.515625, 0, 0);
@@ -135,7 +136,7 @@ public class RenderPSDAPGDoor<T extends BlockPSDAPGDoorBase.BlockEntityBase> ext
 				}
 				break;
 			case 4:
-				if (IBlock.getStatePropertySafe(world, blockPos, TripleHorizontalBlock.CENTER)) {
+				if (IBlock.getStatePropertySafe(blockState, TripleHorizontalBlock.CENTER)) {
 					break;
 				}
 				storedMatrixTransformations.add(matricesNew -> matricesNew.translate(side ? 0.5 : -0.5, 0, 0));

@@ -19,7 +19,8 @@ public final class AnnouncementNames {
 			"street", "st", "road", "rd", "avenue", "ave", "park", "airport", "station", "town", "beach", "plaza", "garden", "gardens",
 			"north", "south", "east", "west", "bay", "city", "river", "bank", "lake", "hill", "village", "centre", "center", "court",
 			"bridge", "island", "castle", "palace", "market", "square", "harbour", "port", "valley", "point", "new", "old", "great",
-			"international", "terminal", "line", "loop", "heritage", "industries", "stadium", "railway", "boulevard", "highway", "ocean"
+			"international", "terminal", "line", "loop", "heritage", "industries", "stadium", "railway", "boulevard", "highway", "ocean",
+			"bus", "flights", "flight"
 	));
 
 	private AnnouncementNames() {

@@ -9,6 +9,7 @@ import org.mtr.mapping.holder.Box;
 import org.mtr.mapping.holder.MutableText;
 import org.mtr.mapping.mapper.TextHelper;
 import org.mtr.mod.Init;
+import org.mtr.mod.block.PlatformGateDoorLogic;
 import org.mtr.mod.client.CustomResourceLoader;
 import org.mtr.mod.config.Config;
 import org.mtr.mod.data.VehicleExtension;
@@ -378,9 +379,9 @@ public final class VehicleResource extends VehicleResourceSchema {
 			case ON_ROUTE_BACKWARDS:
 				return vehicle.getIsOnRoute() && vehicle.getReversed();
 			case DOORS_CLOSED:
-				return vehicle.persistentVehicleData.getDoorValue() == 0 && noOpenDoorways;
+				return PlatformGateDoorLogic.matchesDoorPartCondition(false, vehicle.persistentVehicleData.getDoorValue(), noOpenDoorways);
 			case DOORS_OPENED:
-				return vehicle.persistentVehicleData.getDoorValue() > 0 || !noOpenDoorways;
+				return PlatformGateDoorLogic.matchesDoorPartCondition(true, vehicle.persistentVehicleData.getDoorValue(), noOpenDoorways);
 			default:
 				return getChristmasLightState(partCondition);
 		}

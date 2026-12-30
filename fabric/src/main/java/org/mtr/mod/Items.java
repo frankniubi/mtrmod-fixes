@@ -17,6 +17,7 @@ public final class Items {
 		BOAT_DASHBOARD = Init.REGISTRY.registerItem(new Identifier(Init.MOD_ID, "dashboard_2"), itemSettings -> new Item(new ItemDashboard(TransportMode.BOAT, itemSettings)), CreativeModeTabs.CORE);
 		CABLE_CAR_DASHBOARD = Init.REGISTRY.registerItem(new Identifier(Init.MOD_ID, "dashboard_3"), itemSettings -> new Item(new ItemDashboard(TransportMode.CABLE_CAR, itemSettings)), CreativeModeTabs.CORE);
 		AIRPLANE_DASHBOARD = Init.REGISTRY.registerItem(new Identifier(Init.MOD_ID, "dashboard_4"), itemSettings -> new Item(new ItemDashboard(TransportMode.AIRPLANE, itemSettings)), CreativeModeTabs.CORE);
+		BUS_DASHBOARD = Init.REGISTRY.registerItem(new Identifier(Init.MOD_ID, "bus_dashboard"), itemSettings -> new Item(new ItemDashboard(TransportMode.BUS, itemSettings)), CreativeModeTabs.CORE);
 
 		// Misc
 		BASIC_DRIVER_KEY = Init.REGISTRY.registerItem(new Identifier(Init.MOD_ID, "basic_driver_key"), itemSettings -> new Item(new ItemDepotDriverKey(itemSettings.maxCount(1), true, false, false, 0xB6B6B6)));
@@ -152,6 +153,7 @@ public final class Items {
 	public static final ItemRegistryObject BRIDGE_CREATOR_5;
 	public static final ItemRegistryObject BRIDGE_CREATOR_7;
 	public static final ItemRegistryObject BRIDGE_CREATOR_9;
+	public static final ItemRegistryObject BUS_DASHBOARD;
 	public static final ItemRegistryObject CABLE_CAR_DASHBOARD;
 	public static final ItemRegistryObject GUARD_KEY;
 	public static final ItemRegistryObject BASIC_DRIVER_KEY;

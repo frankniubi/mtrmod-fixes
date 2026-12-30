@@ -31,8 +31,6 @@ public final class AnnouncementFacts {
 	private static final String THROUGH_ROUTE = "直通线路";
 	private static final String THROUGH_DESTINATION = "直通终点";
 	private static final String ENGLISH_SUFFIX = "英文";
-	private static final String RAILWAY = "铁路|railway services";
-	private static final String AIRPORT = "航班|flights";
 
 	/**
 	 * The names that templates can use.
@@ -101,21 +99,7 @@ public final class AnnouncementFacts {
 		final List<NearbyStation> nearbyStations = new ArrayList<>();
 		InterchangeRouteDisplay.deduplicateForBroadcast(InterchangeRouteDisplay.getStationGroups(station, excludedRouteColors), stationId).forEach(stationGroup -> {
 			final List<Line> lines = new ArrayList<>();
-			stationGroup.getEntries().forEach(entry -> {
-				final String spokenName;
-				switch (entry.getCategory()) {
-					case RAILWAY:
-						spokenName = RAILWAY;
-						break;
-					case AIRPORT:
-						spokenName = AIRPORT;
-						break;
-					default:
-						spokenName = entry.getText();
-						break;
-				}
-				lines.add(new Line(entry.getText(), spokenName, entry.getColor()));
-			});
+			stationGroup.getEntries().forEach(entry -> lines.add(new Line(entry.getText(), entry.getText(), entry.getColor())));
 			if (stationGroup.getStationId() == stationId) {
 				interchanges.addAll(lines);
 			} else {

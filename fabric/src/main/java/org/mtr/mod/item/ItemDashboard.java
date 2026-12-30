@@ -42,18 +42,18 @@ public class ItemDashboard extends ItemExtension {
 					Init.sendMessageC2S(OperationProcessor.GET_DATA, world.getServer(), world, new DataRequest(user.getUuid(), playerPosition, SEARCH_RADIUS), dataResponse -> {
 						final ClientData tempClientData = new ClientData();
 						new DataResponse(new JsonReader(Utilities.getJsonObjectFromData(dataResponse)), tempClientData).write();
-						final Station station = findNearbyArea(playerPosition, tempClientData.stations);
-						final Depot depot = findNearbyArea(playerPosition, tempClientData.depots);
+						final Station station = findNearbyArea(playerPosition, tempClientData.stations, transportMode);
+						final Depot depot = findNearbyArea(playerPosition, tempClientData.depots, transportMode);
 
 						if (station != null) {
-							final Platform platform = findNearbySavedRail(playerPosition, station.savedRails, tempClientData);
+							final Platform platform = findNearbySavedRail(playerPosition, station.savedRails, tempClientData, transportMode);
 							if (platform == null) {
 								PacketOpenDashboardScreen.sendDirectlyToServer(ServerWorld.cast(world), ServerPlayerEntity.cast(user), transportMode, PacketOpenDashboardScreen.ScreenType.STATION, station.getId());
 							} else {
 								PacketOpenDashboardScreen.sendDirectlyToServer(ServerWorld.cast(world), ServerPlayerEntity.cast(user), transportMode, PacketOpenDashboardScreen.ScreenType.PLATFORM, platform.getId());
 							}
 						} else if (depot != null) {
-							final Siding siding = findNearbySavedRail(playerPosition, depot.savedRails, tempClientData);
+							final Siding siding = findNearbySavedRail(playerPosition, depot.savedRails, tempClientData, transportMode);
 							if (siding == null) {
 								PacketOpenDashboardScreen.sendDirectlyToServer(ServerWorld.cast(world), ServerPlayerEntity.cast(user), transportMode, PacketOpenDashboardScreen.ScreenType.DEPOT, depot.getId());
 							} else {
@@ -71,12 +71,12 @@ public class ItemDashboard extends ItemExtension {
 	}
 
 	@Nullable
-	private static <T extends AreaBase<T, U>, U extends SavedRailBase<U, T>> T findNearbyArea(Position position, ObjectArraySet<T> areas) {
-		return areas.stream().filter(area -> area.inArea(position)).findFirst().orElse(null);
+	private static <T extends AreaBase<T, U>, U extends SavedRailBase<U, T>> T findNearbyArea(Position position, ObjectArraySet<T> areas, TransportMode transportMode) {
+		return areas.stream().filter(area -> area.isTransportMode(transportMode) && area.inArea(position)).findFirst().orElse(null);
 	}
 
 	@Nullable
-	private static <T extends SavedRailBase<T, U>, U extends AreaBase<U, T>> T findNearbySavedRail(Position position, ObjectArraySet<T> rails, Data data) {
-		return rails.stream().filter(rail -> rail.closeTo(position, SEARCH_RADIUS)).min(Comparator.comparingDouble(rail -> rail.getApproximateClosestDistance(position, data))).orElse(null);
+	private static <T extends SavedRailBase<T, U>, U extends AreaBase<U, T>> T findNearbySavedRail(Position position, ObjectArraySet<T> rails, Data data, TransportMode transportMode) {
+		return rails.stream().filter(rail -> rail.isTransportMode(transportMode) && rail.closeTo(position, SEARCH_RADIUS)).min(Comparator.comparingDouble(rail -> rail.getApproximateClosestDistance(position, data))).orElse(null);
 	}
 }

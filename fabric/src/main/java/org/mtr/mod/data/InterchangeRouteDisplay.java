@@ -12,9 +12,11 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 public final class InterchangeRouteDisplay {
 
 	public static final String RAILWAY_CATEGORY_NAME = "鐵路-Railway";
-	public static final String RAILWAY_DISPLAY_NAME = "可換鐵路|Railway Routes Changable";
+	public static final String RAILWAY_DISPLAY_NAME = "铁路|Railway";
 	public static final String AIRPORT_CATEGORY_NAME = "機場-Airport";
-	public static final String AIRPORT_DISPLAY_PREFIX = AIRPORT_CATEGORY_NAME + "：";
+	public static final String AIRPORT_DISPLAY_NAME = "航班|Flights";
+	public static final String BUS_CATEGORY_NAME = "公交-Bus";
+	public static final String BUS_DISPLAY_NAME = "公交|Bus";
 	public static final String NEARBY_DISPLAY_PREFIX = "⇄ ";
 
 	private InterchangeRouteDisplay() {
@@ -29,6 +31,7 @@ public final class InterchangeRouteDisplay {
 			final LongAVLTreeSet addedNormalRouteIds = new LongAVLTreeSet();
 			final boolean[] addedRailway = {false};
 			final boolean[] addedAirport = {false};
+			final boolean[] addedBus = {false};
 
 			colorToRoutes.forEach((color, routes) -> routes.forEach(route -> {
 				final long routeId = route.getId();
@@ -40,7 +43,7 @@ public final class InterchangeRouteDisplay {
 				switch (category) {
 					case AIRPORT:
 						if (!addedAirport[0]) {
-							entries.add(new Entry(category, AIRPORT_DISPLAY_PREFIX + interchangeStation.getName(), color, routeId, interchangeStation.getId()));
+							entries.add(new Entry(category, AIRPORT_DISPLAY_NAME, color, routeId, interchangeStation.getId()));
 							addedAirport[0] = true;
 						}
 						break;
@@ -48,6 +51,12 @@ public final class InterchangeRouteDisplay {
 						if (!addedRailway[0]) {
 							entries.add(new Entry(category, RAILWAY_DISPLAY_NAME, color, routeId, interchangeStation.getId()));
 							addedRailway[0] = true;
+						}
+						break;
+					case BUS:
+						if (!addedBus[0]) {
+							entries.add(new Entry(category, BUS_DISPLAY_NAME, color, routeId, interchangeStation.getId()));
+							addedBus[0] = true;
 						}
 						break;
 					default:
@@ -101,6 +110,7 @@ public final class InterchangeRouteDisplay {
 		final LongAVLTreeSet addedNormalRouteIds = new LongAVLTreeSet();
 		boolean hasRailwayInterchange = false;
 		boolean hasAirportInterchange = false;
+		boolean addedBus = false;
 		for (int pass = 0; pass < 2; pass++) {
 			for (final StationGroup stationGroup : stationGroups) {
 				// Prefer a genuine in-station transfer when the same route serves both areas.
@@ -114,6 +124,12 @@ public final class InterchangeRouteDisplay {
 							break;
 						case RAILWAY:
 							hasRailwayInterchange = true;
+							break;
+						case BUS:
+							if (!addedBus) {
+								entries.add(entry);
+								addedBus = true;
+							}
 							break;
 						default:
 							if (addedNormalRouteIds.add(entry.sourceRouteId)) {
@@ -156,11 +172,14 @@ public final class InterchangeRouteDisplay {
 		if (route.getTransportMode() == TransportMode.AIRPLANE) {
 			return Category.AIRPORT;
 		}
+		if (route.getTransportMode() == TransportMode.BUS) {
+			return Category.BUS;
+		}
 		return route.getTransportMode() == TransportMode.TRAIN && route.getRouteType() == RouteType.HIGH_SPEED ? Category.RAILWAY : Category.NORMAL;
 	}
 
 	public enum Category {
-		NORMAL(""), RAILWAY(RAILWAY_CATEGORY_NAME), AIRPORT(AIRPORT_CATEGORY_NAME);
+		NORMAL(""), RAILWAY(RAILWAY_CATEGORY_NAME), AIRPORT(AIRPORT_CATEGORY_NAME), BUS(BUS_CATEGORY_NAME);
 
 		private final String displayName;
 

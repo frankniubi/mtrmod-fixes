@@ -19,7 +19,7 @@
 		},
 		"transportMode": {
 			"$ref": "TransportMode",
-			"typeScriptEnum": "TRAIN|BOAT|CABLE_CAR|AIRPLANE"
+			"typeScriptEnum": "TRAIN|BOAT|CABLE_CAR|AIRPLANE|BUS"
 		},
 		"length": {
 			"type": "number",

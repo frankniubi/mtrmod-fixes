@@ -39,12 +39,13 @@ public final class InterchangeRouteDisplayTest {
 		Assertions.assertEquals(1, railwayGroup.getEntries().size());
 		Assertions.assertEquals(InterchangeRouteDisplay.Category.RAILWAY, railwayGroup.getEntries().get(0).getCategory());
 		Assertions.assertEquals("鐵路-Railway", railwayGroup.getEntries().get(0).getCategory().getDisplayName());
-		Assertions.assertEquals("可換鐵路|Railway Routes Changable", railwayGroup.getEntries().get(0).getText());
+		Assertions.assertEquals("铁路|Railway", railwayGroup.getEntries().get(0).getText());
 
 		Assertions.assertEquals(1, airportGroup.getEntries().size());
 		Assertions.assertEquals(InterchangeRouteDisplay.Category.AIRPORT, airportGroup.getEntries().get(0).getCategory());
-		Assertions.assertEquals("機場-Airport：桃園國際機場|Taoyuan International Airport", airportGroup.getEntries().get(0).getText());
-		Assertions.assertFalse(airportGroup.getEntries().get(0).getText().contains("Flight"));
+		Assertions.assertEquals("航班|Flights", airportGroup.getEntries().get(0).getText());
+		Assertions.assertFalse(airportGroup.getEntries().get(0).getText().contains("Flight 1"));
+		Assertions.assertFalse(airportGroup.getEntries().get(0).getText().contains("Flight 2"));
 	}
 
 	@Test
@@ -215,6 +216,79 @@ public final class InterchangeRouteDisplayTest {
 		Assertions.assertEquals(1, groups.get(0).getEntries().size());
 		Assertions.assertEquals("Shared Line", groups.get(0).getEntries().get(0).getText());
 		Assertions.assertEquals(0x123456, groups.get(0).getEntries().get(0).getColor());
+	}
+
+	@Test
+	public void busRoutesCollapseToSingleBusLabelWithoutRouteNamesForBroadcastAndRouteMap() {
+		final ClientData data = new ClientData();
+		final Station hub = station(data, "中心站|Central", 0);
+		final Station connectedBusHub = station(data, "城北公交总站|North Bus Hub", 100);
+		hub.connectedStations.add(connectedBusHub);
+
+		final Route metro = route(data, TransportMode.TRAIN, RouteType.NORMAL, "2号线|Line 2", 0xE5DE10);
+		final Route bus1 = route(data, TransportMode.BUS, RouteType.NORMAL, "B101 科技园环线|Bus B101 Tech Park", 0x00A878);
+		final Route bus2 = route(data, TransportMode.BUS, RouteType.HIGH_SPEED, "B202 滨海快线|Bus B202 Express", 0x1E88E5);
+		final Route bus3 = route(data, TransportMode.BUS, RouteType.LIGHT_RAIL, "B303 机场巴士|Bus B303 Airport", 0xF57C00);
+		final Route nearbyBus = route(data, TransportMode.BUS, RouteType.NORMAL, "B404 城北专线|Bus B404 North", 0x8E24AA);
+		addRoutes(data, hub, TransportMode.TRAIN, metro);
+		addRoutes(data, hub, TransportMode.BUS, bus1, bus2, bus3);
+		addRoutes(data, connectedBusHub, TransportMode.BUS, nearbyBus);
+
+		final ObjectArrayList<InterchangeRouteDisplay.StationGroup> groups = InterchangeRouteDisplay.getStationGroups(hub, new IntAVLTreeSet());
+		final InterchangeRouteDisplay.StationGroup hubGroup = findGroup(groups, hub.getId());
+		final long hubBusCount = hubGroup.getEntries().stream().filter(entry -> entry.getCategory() == InterchangeRouteDisplay.Category.BUS).count();
+		Assertions.assertEquals(1, hubBusCount);
+		Assertions.assertTrue(hubGroup.getEntries().stream().anyMatch(entry -> entry.getCategory() == InterchangeRouteDisplay.Category.BUS && entry.getText().equals("公交|Bus")));
+		Assertions.assertTrue(hubGroup.getEntries().stream().noneMatch(entry -> entry.getText().contains("B101") || entry.getText().contains("B202") || entry.getText().contains("B303")));
+
+		final ObjectArrayList<InterchangeRouteDisplay.StationGroup> broadcast = InterchangeRouteDisplay.deduplicateForBroadcast(groups, hub.getId());
+		Assertions.assertEquals(1, broadcast.size(), "nearby bus must deduplicate against in-station bus");
+		Assertions.assertEquals(1, broadcast.get(0).getEntries().stream().filter(entry -> entry.getText().equals("公交|Bus")).count());
+
+		final InterchangeRouteDisplay.RouteMapDisplay mapDisplay = InterchangeRouteDisplay.getRouteMapDisplay(groups, hub.getId());
+		Assertions.assertEquals(2, mapDisplay.getEntries().size(), "metro line plus a single deduplicated bus entry");
+		Assertions.assertEquals(1, mapDisplay.getEntries().stream().filter(entry -> entry.getText().equals("公交|Bus")).count());
+		Assertions.assertTrue(mapDisplay.getEntries().stream().noneMatch(entry -> entry.getText().contains("B101") || entry.getText().contains("B202") || entry.getText().contains("B303") || entry.getText().contains("B404")));
+	}
+
+	@Test
+	public void nearbyOnlyBusRoutesShowSingleBusLabelOnRouteMap() {
+		final ClientData data = new ClientData();
+		final Station metroOnly = station(data, "画廊|Gallery", 0);
+		final Station nearbyBusTerminal = station(data, "城北公交枢纽|North Bus Terminal", 100);
+		metroOnly.connectedStations.add(nearbyBusTerminal);
+
+		addRoutes(data, nearbyBusTerminal, TransportMode.BUS,
+				route(data, TransportMode.BUS, RouteType.NORMAL, "101路|Route 101", 0x00A878),
+				route(data, TransportMode.BUS, RouteType.HIGH_SPEED, "202路|Route 202", 0x1E88E5));
+
+		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(metroOnly, new IntAVLTreeSet()), metroOnly.getId());
+		Assertions.assertEquals(1, display.getEntries().size());
+		Assertions.assertEquals(InterchangeRouteDisplay.Category.BUS, display.getEntries().get(0).getCategory());
+		Assertions.assertEquals("公交|Bus", display.getEntries().get(0).getText());
+	}
+
+	@Test
+	public void ridingBusExcludesOwnColorButShowsOtherBusInterchangeOnce() {
+		final ClientData data = new ClientData();
+		final Station stop = station(data, "广场|Square", 0);
+		final Route currentBus = route(data, TransportMode.BUS, RouteType.NORMAL, "B1|Bus 1", 0x00A878);
+		final Route otherBus1 = route(data, TransportMode.BUS, RouteType.NORMAL, "B2|Bus 2", 0x1E88E5);
+		final Route otherBus2 = route(data, TransportMode.BUS, RouteType.NORMAL, "B3|Bus 3", 0xF57C00);
+		addRoutes(data, stop, TransportMode.BUS, currentBus, otherBus1, otherBus2);
+
+		final IntAVLTreeSet excluded = new IntAVLTreeSet();
+		excluded.add(currentBus.getColor());
+		final InterchangeRouteDisplay.RouteMapDisplay display = InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(stop, excluded), stop.getId());
+		Assertions.assertEquals(1, display.getEntries().size());
+		Assertions.assertEquals("公交|Bus", display.getEntries().get(0).getText());
+
+		excluded.add(otherBus1.getColor());
+		excluded.add(otherBus2.getColor());
+		Assertions.assertTrue(InterchangeRouteDisplay.getRouteMapDisplay(
+				InterchangeRouteDisplay.getStationGroups(stop, excluded), stop.getId()).getEntries().isEmpty());
 	}
 
 	private static Station station(ClientData data, String name, long x) {

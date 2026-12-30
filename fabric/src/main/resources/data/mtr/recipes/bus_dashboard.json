@@ -1,0 +1,25 @@
+{
+	"type": "minecraft:crafting_shaped",
+	"pattern": [
+		"CCC",
+		"RGL",
+		"CCC"
+	],
+	"key": {
+		"C": {
+			"item": "minecraft:coal"
+		},
+		"R": {
+			"tag": "c:redstone_dusts"
+		},
+		"G": {
+			"item": "minecraft:glass_pane"
+		},
+		"L": {
+			"tag": "c:glowstone_dusts"
+		}
+	},
+	"result": {
+		"item": "mtr:bus_dashboard"
+	}
+}

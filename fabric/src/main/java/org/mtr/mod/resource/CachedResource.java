@@ -25,13 +25,20 @@ public final class CachedResource<T> {
 
 	@Nullable
 	public T getData(boolean force) {
+		final long currentMillis = System.currentTimeMillis();
+		final boolean expired = currentMillis > expiry;
 		if (force || canFetchCache) {
-			final long currentMillis = System.currentTimeMillis();
-			if (data == null || currentMillis > expiry) {
+			if (data == null || expired) {
 				data = dataSupplier.get();
 				canFetchCache = false;
 			}
-			expiry = currentMillis + lifespan;
+			if (data != null) {
+				expiry = currentMillis + lifespan;
+			}
+		} else if (expired) {
+			// Never return an expired entry when the global fetch gate is closed (e.g. if an external
+			// cache-tracking mixin untracked this entry before tick() cleared `data`).
+			data = null;
 		}
 		return data;
 	}

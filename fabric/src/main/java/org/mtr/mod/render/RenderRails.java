@@ -183,6 +183,13 @@ public class RenderRails implements IGui {
 						renderSignalsStandard(clientWorld, rail);
 					}
 					break;
+				case BUS:
+					renderRailStandard(clientWorld, rail, renderState, 0.5F);
+					if (renderState.hasColor) {
+						renderRailOneWayArrows(rail, 0.25F);
+						renderSignalsStandard(clientWorld, rail);
+					}
+					break;
 			}
 		});
 
